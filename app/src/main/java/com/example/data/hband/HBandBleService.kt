@@ -36,26 +36,35 @@ class HBandBleService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun ensureForeground() {
-        if (foregroundStarted) return
+    /** @return false when Android refused the foreground start; the service is then stopping. */
+    private fun ensureForeground(): Boolean {
+        if (foregroundStarted) return true
         createChannel()
-        startInForeground(
+        val started = startInForeground(
             buildNotification(
                 getString(R.string.ble_session_connecting),
                 connected = false
             )
         )
+        if (!started) return false
         foregroundStarted = true
+        isForegroundActive = true
         observeBleState()
+        return true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForegroundService() requires startForeground() even when we stop immediately.
-        ensureForeground()
+        val inForeground = ensureForeground()
         if (intent?.action == ACTION_STOP) {
             (application as? HBandHealthSyncApp)?.requestBleSessionStop()
             HBandReconnectWatchdog.cancel(this)
             stopSelfSafely()
+            return START_NOT_STICKY
+        }
+        if (!inForeground) {
+            // Do not reconnect or re-arm alarms from a service Android is tearing down;
+            // START_NOT_STICKY avoids a restart loop on the same refusal.
             return START_NOT_STICKY
         }
         if (bleManager() == null) { stopSelfSafely(); return START_NOT_STICKY }
@@ -72,6 +81,7 @@ class HBandBleService : Service() {
     }
 
     override fun onDestroy() {
+        isForegroundActive = false
         observeJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
@@ -113,6 +123,8 @@ class HBandBleService : Service() {
     }
 
     private fun stopSelfSafely() {
+        isForegroundActive = false
+        foregroundStarted = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -122,8 +134,8 @@ class HBandBleService : Service() {
         stopSelf()
     }
 
-    private fun startInForeground(notification: Notification) {
-        try {
+    private fun startInForeground(notification: Notification): Boolean {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -133,9 +145,12 @@ class HBandBleService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (error: Exception) {
             android.util.Log.e("HBandBleService", "startForeground failed", error)
+            isForegroundActive = false
             stopSelf()
+            false
         }
     }
 
@@ -215,8 +230,26 @@ class HBandBleService : Service() {
         const val ACTION_STOP = "com.example.data.hband.STOP_BLE_SESSION"
         const val ACTION_RECONNECT = "com.example.data.hband.RECONNECT_BLE_SESSION"
 
+        /** True between a successful startForeground() and stop/destroy, in this process. */
+        @Volatile
+        var isForegroundActive: Boolean = false
+            private set
+
+        private fun bluetoothConnectGranted(context: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.BLUETOOTH_CONNECT,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
         fun start(context: Context) {
             if ((context.applicationContext as? HBandHealthSyncApp)?.readyBleManagerOrNull() == null) return
+            if (!BleForegroundStartPolicy.shouldRequestStart(
+                    Build.VERSION.SDK_INT,
+                    bluetoothConnectGranted(context),
+                    isForegroundActive,
+                )
+            ) return
             val intent = Intent(context, HBandBleService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -239,7 +272,18 @@ class HBandBleService : Service() {
         }
 
         fun reconnect(context: Context) {
-            if ((context.applicationContext as? HBandHealthSyncApp)?.readyBleManagerOrNull() == null) return
+            val manager = (context.applicationContext as? HBandHealthSyncApp)?.readyBleManagerOrNull() ?: return
+            if (isForegroundActive) {
+                // Already in the foreground: reconnect in place instead of another
+                // startForegroundService() promise.
+                manager.reconnectLastDevice()
+                return
+            }
+            if (!BleForegroundStartPolicy.hasBluetoothRuntimePermission(
+                    Build.VERSION.SDK_INT,
+                    bluetoothConnectGranted(context),
+                )
+            ) return
             val intent = Intent(context, HBandBleService::class.java).apply { action = ACTION_RECONNECT }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)

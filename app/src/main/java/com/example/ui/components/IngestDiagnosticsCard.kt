@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -31,6 +34,24 @@ fun IngestDiagnosticsCard(diagnostics: IngestDiagnostics, modifier: Modifier = M
                 if (diagnostics.authorizationPaused) Text(com.example.data.ingest.QueueAuthorization.PAUSED_MESSAGE)
                 config.configurationError?.let { Text(it) }
                 Text("Configuração e resposta de conexão não comprovam autorização, recebimento das leituras ou visibilidade pela equipe.")
+            }
+            AppExitSection()
+        }
+    }
+}
+
+/** Recent process exits (crash, ANR, memory) so field failures can be copied from the device. */
+@Composable
+private fun AppExitSection() {
+    val context = LocalContext.current
+    val lines = remember { runCatching { com.example.util.AppExitJournal.summary(context) }.getOrDefault(emptyList()) }
+    Text("Encerramentos recentes do app", style = MaterialTheme.typography.titleSmall)
+    if (lines.isEmpty()) {
+        Text("Nenhum registro neste aparelho.")
+    } else {
+        SelectionContainer {
+            Column(Modifier.testTag("app_exit_journal"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
     }

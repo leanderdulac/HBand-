@@ -13,6 +13,7 @@ import com.example.data.repository.WearableRepository
 import com.example.worker.HBandWorkScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -20,7 +21,16 @@ import kotlinx.coroutines.withContext
 import com.example.data.local.StorageStartupGate
 
 class HBandHealthSyncApp : Application() {
-    val bleScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /**
+     * A stray exception in one BLE/upload coroutine must not kill the process (Android counts
+     * each death as an app crash, and the 7-minute watchdog would repeat it). Log and record it.
+     */
+    val bleScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
+            Log.e(TAG, "Falha não tratada numa tarefa do relógio; o app continua.", error)
+            com.example.util.AppExitJournal.recordHandled(this, error)
+        }
+    )
     val storageStartup = StorageStartupGate()
     var startupStopRequested: Boolean = false
         private set
@@ -41,6 +51,7 @@ class HBandHealthSyncApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.util.AppExitJournal.install(this)
         com.example.data.ingest.AppVisibility.install(this)
         bleScope.launch {
             var opened: AppDatabase? = null
