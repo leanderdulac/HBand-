@@ -50,8 +50,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.util.ShareProgressData
 import com.example.util.copyHealthText
 import kotlinx.coroutines.launch
@@ -86,12 +84,11 @@ private fun ShareProgressContent(
         onShowSnackbar(message)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PatientInsetDialogFrame(onDismiss) {
         Card(
             modifier = Modifier
                 .widthIn(max = 960.dp)
                 .fillMaxWidth()
-                .padding(16.dp)
                 .testTag("share_progress_dialog"),
             shape = RoundedCornerShape(28.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)

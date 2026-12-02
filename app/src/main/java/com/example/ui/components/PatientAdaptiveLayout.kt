@@ -29,6 +29,7 @@ internal fun PatientAdaptiveScaffold(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = snackbarHost,
             bottomBar = { if (!rail) PatientNavigationBar(selectedTab, pendingCount, onSelect, queueReadFailed) },
         ) { padding ->
