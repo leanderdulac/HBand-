@@ -60,8 +60,8 @@ android {
     applicationId = "br.com.next2u.saude.paciente"
     minSdk = 24
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.8.5"
+    versionCode = 28
+    versionName = "1.8.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("boolean", "BLE_LAB", "false")
@@ -116,7 +116,12 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      // R8 (1.8.6): shrink + optimize + obfuscate. Keep rules live in proguard-rules.pro;
+      // the vendor SDK and every reflection/JNI entry point are kept there on purpose.
+      isMinifyEnabled = true
+      isShrinkResources = true
+      // Native symbol tables go into the AAB (BUNDLE-METADATA) so Play can symbolicate native crashes.
+      ndk { debugSymbolLevel = "SYMBOL_TABLE" }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
