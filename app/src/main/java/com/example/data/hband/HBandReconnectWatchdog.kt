@@ -65,7 +65,16 @@ class HBandWatchdogReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != HBandReconnectWatchdog.ACTION_TICK) return
         val app = context.applicationContext as? HBandHealthSyncApp ?: return
-        val manager = app.readyBleManagerOrNull() ?: return
+        val manager = app.readyBleManagerOrNull()
+        if (manager == null) {
+            // Cold process woken by this alarm: storage is still opening. Keep the chain;
+            // the next tick finds the runtime. Unavailable storage ends it.
+            val opening = app.storageStartup.state.value == com.example.data.local.StorageStartupState.OPENING
+            if (BleForegroundStartPolicy.watchdogShouldRearmWhileStarting(opening)) {
+                HBandReconnectWatchdog.schedule(context)
+            }
+            return
+        }
         val persisted = manager.hasPersistedSession()
         val userStopped = app.startupStopRequested
         if (!ReconnectWatchdogPolicy.shouldKeepArmed(manager.isAutoReconnectEnabled, persisted, userStopped)) return
