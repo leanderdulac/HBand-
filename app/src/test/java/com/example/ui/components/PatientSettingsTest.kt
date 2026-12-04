@@ -90,7 +90,7 @@ class PatientSettingsTest {
     @Test fun reconnect_description_and_switch_share_one_accessible_action() {
         val changes = mutableListOf<Boolean>()
         content(reconnect = { changes += it })
-        val control = compose.onNodeWithTag("auto_reconnect_switch")
+        val control = compose.onNodeWithTag("auto_reconnect_switch").performScrollTo()
         control.assertIsOn().assertHeightIsAtLeast(56.dp)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
         compose.onAllNodes(

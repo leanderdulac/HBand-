@@ -179,6 +179,7 @@ fun HomeScreen(
     PatientNotificationEffect(notification, snackbarHostState, viewModel::dismissNotification)
 
     com.example.ui.components.BatteryOptimizationPrompt(hasPairedWatch = connectedDevice != null)
+    com.example.ui.components.ExactAlarmPrompt(hasPairedWatch = connectedDevice != null)
 
     com.example.ui.components.AiInsightFirstConnectionPrompt(
         featureEnabled = com.example.BuildConfig.AI_INSIGHT_ENABLED,

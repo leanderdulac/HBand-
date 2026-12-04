@@ -1,6 +1,7 @@
 package com.example.data.hband
 
 import com.example.ui.components.TelemetryBannerPolicy
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +31,12 @@ class ReconnectWatchdogPolicyTest {
 
     @Test fun versionLabelFormat() {
         org.junit.Assert.assertEquals("Versão 1.7.4 (12)", com.example.ui.components.appVersionLabel("1.7.4", 12))
-        org.junit.Assert.assertEquals("Versão 1.8.5 (27)", com.example.ui.components.appVersionLabel())
+        org.junit.Assert.assertEquals("Versão 1.8.6 (28)", com.example.ui.components.appVersionLabel())
+    }
+
+    @Test fun no_exact_permission_falls_back_to_inexact_then_work_manager() {
+        assertEquals(WatchdogScheduleFallback.INEXACT, ReconnectWatchdogPolicy.fallbackAfterRefusal(false))
+        assertEquals(WatchdogScheduleFallback.WORK_MANAGER, ReconnectWatchdogPolicy.fallbackAfterRefusal(true))
+        assertFalse(ReconnectWatchdogPolicy.useExactAlarm(36, false))
     }
 }

@@ -26,8 +26,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.IngestQueueEntity
 
 @Composable
@@ -35,9 +33,9 @@ fun JsonPayloadModal(
     item: IngestQueueEntity,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PatientInsetDialogFrame(onDismiss) {
         Card(
-            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().padding(16.dp).testTag("json_payload_modal"),
+            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("json_payload_modal"),
             shape = RoundedCornerShape(28.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

@@ -19,8 +19,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.UserProfileEntity
 import com.example.ui.ProfileSaveState
 import com.example.ui.ProfileSaveStatus
@@ -258,9 +256,9 @@ private fun ProfileEditorDialog(
     confirmButton: @Composable () -> Unit,
     dismissButton: @Composable () -> Unit,
 ) {
-    Dialog(onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PatientInsetDialogFrame(onDismissRequest) {
         Surface(
-            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().padding(16.dp).testTag("profile_editor"),
+            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("profile_editor"),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
         ) {
@@ -283,9 +281,9 @@ private fun ProfileEditorDialog(
 
 @Composable
 internal fun ProfileDiscardConfirmation(onContinueEditing: () -> Unit, onDiscard: () -> Unit, uncertainSave: Boolean = false) {
-    Dialog(onDismissRequest = onContinueEditing, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PatientInsetDialogFrame(onContinueEditing) {
         Surface(
-            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(16.dp).testTag("profile_discard_dialog"),
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().testTag("profile_discard_dialog"),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
