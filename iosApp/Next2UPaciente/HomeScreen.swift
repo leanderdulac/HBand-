@@ -112,6 +112,7 @@ struct HomeScreen: View {
                 }
                 Spacer()
             }
+            WatchBatteryRow(session: session)
             if !hardwareReady {
                 Button(session.isScanning ? "Procurando…" : "Conectar meu relógio") {
                     onConnectWatch()

@@ -216,8 +216,8 @@ struct AiInsightConsentTests {
         let includeIndex = lines.firstIndex { $0.contains("#include? \"Secrets.local.xcconfig\"") } ?? -1
         expect(keyIndex >= 0 && includeIndex > keyIndex, "Secrets.local.xcconfig pode preencher a chave depois")
         expect(!config.contains("AIza"), "sem chave real no xcconfig")
-        expect(config.contains("MARKETING_VERSION = 0.1.1"), "versão 0.1.1")
-        expect(config.contains("CURRENT_PROJECT_VERSION = 26"), "build 26")
+        expect(config.contains("MARKETING_VERSION = 0.1.2"), "versão 0.1.2")
+        expect(config.contains("CURRENT_PROJECT_VERSION = 27"), "build 27")
         expect(!config.contains("YOUR_GEMINI_API_KEY"), "placeholder não entra no Release")
 
         let plist = try String(contentsOfFile: "iosApp/Next2UPaciente/Info.plist", encoding: .utf8)
