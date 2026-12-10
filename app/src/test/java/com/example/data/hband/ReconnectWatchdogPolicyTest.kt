@@ -31,7 +31,7 @@ class ReconnectWatchdogPolicyTest {
 
     @Test fun versionLabelFormat() {
         org.junit.Assert.assertEquals("Versão 1.7.4 (12)", com.example.ui.components.appVersionLabel("1.7.4", 12))
-        org.junit.Assert.assertEquals("Versão 1.8.6 (28)", com.example.ui.components.appVersionLabel())
+        org.junit.Assert.assertEquals("Versão 1.8.7 (29)", com.example.ui.components.appVersionLabel())
     }
 
     @Test fun no_exact_permission_falls_back_to_inexact_then_work_manager() {

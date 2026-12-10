@@ -128,6 +128,24 @@ class PatientVisualReviewTest {
         }
     }
 
+    @Test fun watch_card_battery_connected() = capture("watch_card_battery_connected") {
+        Box(Modifier.padding(16.dp)) {
+            DeviceControlCard(
+                device = HBandDevice(name = "VE30 (teste)", isConnected = true, batteryLevel = 63, batteryUpdatedAtMillis = System.currentTimeMillis()),
+                autoIngestLive = true, onToggleAutoIngest = {}, onSpotCheck = {}, onScanClick = {}, onDisconnect = {},
+            )
+        }
+    }
+
+    @Test fun watch_card_battery_disconnected_last_known() = capture("watch_card_battery_disconnected") {
+        Box(Modifier.padding(16.dp)) {
+            DeviceControlCard(
+                device = HBandDevice(name = "VE30 (teste)", isConnected = false, batteryLevel = 18, batteryUpdatedAtMillis = System.currentTimeMillis() - 2 * 3_600_000L),
+                autoIngestLive = true, onToggleAutoIngest = {}, onSpotCheck = {}, onScanClick = {}, onDisconnect = {},
+            )
+        }
+    }
+
     @Test fun watch_initial() = capture("watch_initial") {
         Box(Modifier.padding(16.dp)) { PatientWatchContent(emptyList(), null, false, null, {}, {}, {}, {}, {}) }
     }

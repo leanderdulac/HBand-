@@ -115,6 +115,10 @@ internal object UploadContextReader {
         val app = context.applicationContext as? HBandHealthSyncApp ?: return null
         val device = app.readyBleManagerOrNull()?.connectedDevice?.value ?: return null
         if (!device.isConnected || device.batteryIsSimulated) return null
+        // Carga lembrada de uma sessão anterior (sem leitura nova) não é a carga de agora.
+        device.batteryUpdatedAtMillis?.let { at ->
+            if (System.currentTimeMillis() - at > com.example.data.hband.WatchBatteryMemory.UPLOAD_MAX_AGE_MS) return null
+        }
         return device.batteryLevel?.takeIf { it in 0..100 }
     }
 }

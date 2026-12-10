@@ -8,6 +8,8 @@ data class HBandDevice(
     val macAddress: String = "E4:A8:B6:12:89:A4",
     val batteryLevel: Int? = null,
     val batteryIsSimulated: Boolean = false,
+    /** Quando [batteryLevel] foi lido do relógio (epoch ms). Nulo = momento desconhecido. */
+    val batteryUpdatedAtMillis: Long? = null,
     val rssi: Int = -58,
     val isConnected: Boolean = true,
     val firmwareVersion: String = "v2.4.12-HBand"
@@ -16,8 +18,20 @@ data class HBandDevice(
         isConnected = connected,
         batteryLevel = null,
         batteryIsSimulated = false,
+        batteryUpdatedAtMillis = null,
+    )
+
+    /** Desconectado, mas mostrando a última carga que ESTE relógio informou (se houver). */
+    fun disconnectedWithBattery(last: RememberedWatchBattery?): HBandDevice = copy(
+        isConnected = false,
+        batteryLevel = last?.percent,
+        batteryIsSimulated = false,
+        batteryUpdatedAtMillis = last?.atMillis,
     )
 }
+
+/** Última carga lida de um relógio, guardada no aparelho para aparecer mesmo desconectado. */
+data class RememberedWatchBattery(val percent: Int, val atMillis: Long)
 
 data class BloodPressure(
     val systolic: Int = 0,
