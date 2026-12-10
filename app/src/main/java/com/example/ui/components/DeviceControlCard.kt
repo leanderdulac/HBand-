@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.hband.VeepooBatteryMapper
+import com.example.data.hband.WatchBatteryMemory
 import com.example.data.model.HBandDevice
 
 @Composable
@@ -87,7 +90,16 @@ fun DeviceControlCard(
                 else "Deixe seu relógio perto deste aparelho. Toque em Conectar meu relógio para procurar e conectar.",
                 style = MaterialTheme.typography.bodyLarge
             )
+            val batteryAge = if (batteryLevel == null) null else WatchBatteryMemory.ageLabel(
+                device?.batteryUpdatedAtMillis, System.currentTimeMillis(),
+            )?.takeIf { !connected || (System.currentTimeMillis() - (device?.batteryUpdatedAtMillis ?: 0L)) > WatchBatteryMemory.UPLOAD_MAX_AGE_MS }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (batteryLevel != null && batteryLevel <= 20) Icons.Default.BatteryAlert else Icons.Default.BatteryFull,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(if (connected) "Bateria: " else "Última carga: ", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     VeepooBatteryMapper.displayLabel(batteryLevel, device?.batteryIsSimulated == true),
@@ -95,6 +107,9 @@ fun DeviceControlCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("device_battery_level")
                 )
+                if (batteryAge != null) {
+                    Text(" · $batteryAge", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("device_battery_age"))
+                }
             }
             if (batteryLevel == null) {
                 Text("A carga da bateria ainda não foi informada.", style = MaterialTheme.typography.bodyMedium)

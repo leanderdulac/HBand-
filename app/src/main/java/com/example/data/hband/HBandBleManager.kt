@@ -485,7 +485,7 @@ class HBandBleManager(
                 rssi = _connectedDevice.value?.rssi ?: 0,
                 isConnected = false,
                 firmwareVersion = "Reconexão"
-            ).withUnknownBattery(connected = false)
+            ).let { it.disconnectedWithBattery(rememberedBattery(it.macAddress)) }
         )
     }
 
@@ -546,7 +546,7 @@ class HBandBleManager(
                             macAddress = mac,
                             isConnected = false,
                             firmwareVersion = "Reconexão",
-                        ).withUnknownBattery(connected = false)
+                        ).let { it.disconnectedWithBattery(rememberedBattery(it.macAddress)) }
                         publishSessionPhase()
                     }
                     Log.i(TAG, "Reconectando à última pulseira persistida...")
@@ -718,7 +718,7 @@ class HBandBleManager(
         // Clear previous cache to ensure NO fake data is presented
         resetBiometricsToZero()
         _isHardwareConnected.value = false
-        _connectedDevice.value = device.withUnknownBattery(connected = false)
+        _connectedDevice.value = device.disconnectedWithBattery(rememberedBattery(device.macAddress))
         try {
             val adapter = bluetoothAdapter ?: error("Bluetooth adapter unavailable")
             if (!adapter.isEnabled) error("Bluetooth disabled during connection")
@@ -727,7 +727,7 @@ class HBandBleManager(
                 deviceId = remoteDevice.address,
                 macAddress = remoteDevice.address,
                 name = bluetoothDeviceNameOrFallback(remoteDevice, device.name),
-            ).withUnknownBattery(connected = false)
+            ).let { it.disconnectedWithBattery(rememberedBattery(it.macAddress)) }
 
             currentGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 remoteDevice.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
@@ -812,7 +812,7 @@ class HBandBleManager(
         }
 
         Log.i(TAG, "Conectando via SDK Veepoo/HBand ao VE30: ${device.name} [${device.macAddress}]...")
-        _connectedDevice.value = device.withUnknownBattery(connected = false)
+        _connectedDevice.value = device.disconnectedWithBattery(rememberedBattery(device.macAddress))
         persistLastDevice(device)
         HBandBleService.start(context)
         armConnectAttemptWatchdog(device.macAddress, device.name)
@@ -2672,11 +2672,16 @@ class HBandBleManager(
     fun setBatteryLevel(level: Int?) {
         val current = _connectedDevice.value ?: return
         val clamped = level?.takeIf { it in 0..100 }
+        val now = System.currentTimeMillis()
         _connectedDevice.value = current.copy(
             batteryLevel = clamped,
             batteryIsSimulated = false,
+            batteryUpdatedAtMillis = if (clamped != null) now else null,
         )
+        if (clamped != null) WatchBatteryMemory.save(prefs, current.macAddress, clamped, now)
     }
+
+    private fun rememberedBattery(mac: String?) = WatchBatteryMemory.load(prefs, mac)
 
     @SuppressLint("MissingPermission")
     fun requestManualSensorRead() {
@@ -3314,7 +3319,7 @@ class HBandBleManager(
 
     private fun markDeviceDisconnected() {
         cancelSdkBatteryPolling()
-        _connectedDevice.value = _connectedDevice.value?.withUnknownBattery(connected = false)
+        _connectedDevice.value = _connectedDevice.value?.let { it.disconnectedWithBattery(rememberedBattery(it.macAddress)) }
     }
 
     private fun cancelSdkBatteryPolling() {
