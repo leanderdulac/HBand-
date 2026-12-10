@@ -57,10 +57,7 @@ struct WatchScreen: View {
                 .accessibilityLabel("Batimentos \(session.heartRate > 0 ? "\(session.heartRate) por minuto" : "sem medição")")
             Text("Oxigênio: \(session.spo2 > 0 ? "\(session.spo2) %" : "—")")
                 .font(.system(size: 22, weight: .semibold))
-            if let battery = session.batteryPercent {
-                Text("Bateria do relógio: \(battery)%")
-                    .font(.system(size: 17))
-            }
+            WatchBatteryRow(session: session)
             Text(session.hardwareReady
                  ? "Relógio conectado."
                  : (session.connected == nil ? "Relógio desconectado." : "Conectando ao relógio…"))
@@ -161,5 +158,45 @@ enum DeveloperFlags {
         #else
         return false
         #endif
+    }
+}
+
+
+/// Bateria do relógio, visível para todos os pacientes (Início e Relógio): "Bateria: 63%"
+/// quando conectado, "Última carga: 63% · há 2 h" quando desconectado ou sem leitura recente.
+struct WatchBatteryRow: View {
+    @ObservedObject var session: VeepooSession
+    @Environment(\.patientPalette) private var palette
+
+    var body: some View {
+        let pct = session.rememberedBatteryPercent
+        let text = WatchBatteryDisplay.line(
+            percent: pct,
+            updatedAt: session.rememberedBatteryAt,
+            connected: session.hardwareReady,
+            now: Date()
+        )
+        HStack(spacing: 8) {
+            Image(systemName: Self.symbol(pct))
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(palette.onSurface)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 17))
+                .foregroundStyle(palette.onSurface)
+                .accessibilityIdentifier("device_battery_level")
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    static func symbol(_ pct: Int?) -> String {
+        guard let pct else { return "battery.0percent" }
+        switch pct {
+        case ..<13: return "battery.0percent"
+        case ..<38: return "battery.25percent"
+        case ..<63: return "battery.50percent"
+        case ..<88: return "battery.75percent"
+        default: return "battery.100percent"
+        }
     }
 }

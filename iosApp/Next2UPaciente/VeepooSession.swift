@@ -35,6 +35,12 @@ final class VeepooSession: NSObject, ObservableObject {
     @Published private(set) var stepsUpdatedAt: Date?
     @Published private(set) var bloodUpdatedAt: Date?
     @Published var batteryPercent: Int?
+    /// Última carga REAL lida do relógio (guardada no aparelho): a tela mostra mesmo desconectado.
+    @Published private(set) var rememberedBatteryPercent: Int?
+    @Published private(set) var rememberedBatteryAt: Date?
+    private var lastBatteryReadAt: Date?
+    private static let batteryPctKey = "last_watch_battery_pct"
+    private static let batteryAtKey = "last_watch_battery_at"
     @Published var lastClientReadingId: String?
     @Published var lastFlushMessage = ""
     @Published var lastHttpCode: Int = 0
@@ -207,6 +213,11 @@ final class VeepooSession: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        if let at = UserDefaults.standard.object(forKey: Self.batteryAtKey) as? Date,
+           UserDefaults.standard.object(forKey: Self.batteryPctKey) != nil {
+            let pct = UserDefaults.standard.integer(forKey: Self.batteryPctKey)
+            if (0...100).contains(pct) { rememberedBatteryPercent = pct; rememberedBatteryAt = at }
+        }
         manager.isLogEnable = true
         manager.is24HourFormat = true
         // O reconectar automático do SDK fazia, com o relógio fora de alcance, um scan e duas
@@ -390,6 +401,10 @@ final class VeepooSession: NSObject, ObservableObject {
         // histórico gravado a cada 30 min, sem ligar sensor óptico.
         if !sensorBusy, WatchBatteryPolicy.historyPollDue(lastPullAt: lastHistoryPullAt, now: now) {
             pullWatchHistory(reason: "leitura periódica do histórico")
+        }
+        // Bateria a cada 5 min com o relógio pronto: um comando BLE curto, sem sensor óptico.
+        if hardwareReady, !sensorBusy, WatchBatteryDisplay.pollDue(lastReadAt: lastBatteryReadAt, now: now) {
+            readBattery()
         }
     }
 
@@ -1357,9 +1372,18 @@ final class VeepooSession: NSObject, ObservableObject {
     }
 
     private func readBattery() {
+        lastBatteryReadAt = Date()
         manager.peripheralManage.veepooSDKReadDeviceBatteryInfo { [weak self] isPercent, _, battery in
             Task { @MainActor in
-                if isPercent { self?.batteryPercent = Int(battery) }
+                // Relógios que informam grades (0…4) em vez de % também mostram a carga.
+                guard let self,
+                      let pct = WatchBatteryDisplay.percent(isPercent: isPercent, battery: Int(battery)) else { return }
+                let now = Date()
+                self.batteryPercent = pct
+                self.rememberedBatteryPercent = pct
+                self.rememberedBatteryAt = now
+                UserDefaults.standard.set(pct, forKey: Self.batteryPctKey)
+                UserDefaults.standard.set(now, forKey: Self.batteryAtKey)
             }
         }
     }
