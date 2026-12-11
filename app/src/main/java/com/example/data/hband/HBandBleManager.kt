@@ -169,6 +169,37 @@ class HBandBleManager(
     )
     val wearDetectState: StateFlow<WearDetectUiState> = _wearDetectState.asStateFlow()
 
+    private val _bpCalibrationState = MutableStateFlow(
+        BpCalibrationUiState(
+            calibrated = prefs.getBoolean(PREF_BP_PRIVATE, false),
+            referenceSystolic = prefs.getInt(PREF_BP_REF_SYS, 0),
+            referenceDiastolic = prefs.getInt(PREF_BP_REF_DIA, 0),
+        )
+    )
+    val bpCalibrationState: StateFlow<BpCalibrationUiState> = _bpCalibrationState.asStateFlow()
+
+    private fun bpDetectModel(): EBPDetectModel =
+        if (_bpCalibrationState.value.calibrated) EBPDetectModel.DETECT_MODEL_PRIVATE else EBPDetectModel.DETECT_MODEL_PUBLIC
+
+    private fun bpMethod(): String =
+        if (_bpCalibrationState.value.calibrated) WatchReadingFilter.BP_METHOD_PRIVATE else WatchReadingFilter.BP_METHOD_PUBLIC
+
+    /** O relógio avisou que o sensor está sem contato com a pele: nada desse estágio vale. */
+    private fun markOffWrist(stage: String) {
+        Log.w(TAG, "[$stage] relógio informou pulseira fora do pulso; leitura descartada")
+        liveWorn = false
+        lastKnownWorn = false
+        _wearDetectState.value = _wearDetectState.value.copy(lastWorn = false)
+    }
+
+    private fun markWorn() {
+        liveWorn = true
+        if (lastKnownWorn != true) {
+            lastKnownWorn = true
+            _wearDetectState.value = _wearDetectState.value.copy(lastWorn = true)
+        }
+    }
+
     private val _watchClockState = MutableStateFlow(
         WatchClockUiState(lastSyncEpochMs = prefs.getLong(PREF_WATCH_TIME_SYNC_AT, 0L))
     )
@@ -242,15 +273,28 @@ class HBandBleManager(
     private var reconnectAttempt = 0
 
     // Biometric cache - ONLY real values from hardware sensors
+    // Cada valor novo (> 0) marca uma medição nova: o quadro ao vivo só vai ao Core
+    // quando há medição nova (ver IngestDeduper), nunca reenviando a FC antiga com hora nova.
     private var currentHeartRate = 0
+        set(value) { field = value; if (value > 0) lastMeasurementAtMs = System.currentTimeMillis() }
     private var currentSystolic = 0
+        set(value) {
+            field = value
+            if (value > 0) System.currentTimeMillis().let { lastMeasurementAtMs = it; currentBpAtMs = it }
+        }
     private var currentDiastolic = 0
     private var currentSpO2 = 0
+        set(value) { field = value; if (value > 0) lastMeasurementAtMs = System.currentTimeMillis() }
+    private var lastMeasurementAtMs = 0L
+    private var currentBpAtMs = 0L
+    // Uso no pulso informado pelo próprio estágio ao vivo (FC/SpO2/PA); null = não informado.
+    private var liveWorn: Boolean? = null
     private var currentTemp = 0.0f
     private var currentSteps = 0
     private var currentCalories = 0.0f
     private var currentDistance = 0.0f
     private var currentHrvScore = 0
+        set(value) { field = value; if (value > 0) lastMeasurementAtMs = System.currentTimeMillis() }
     private var isWristContactDetected = true
     private var lastHardwareReadTime: Long = 0
     // true assim que QUALQUER característica GATT real (HR, RSC, BP, SpO2, temperatura,
@@ -384,6 +428,9 @@ class HBandBleManager(
         const val PREF_AUTO_MEASURE_USER_OFF = "auto_measure_hr_user_off"
         const val PREF_SPO2_AUTO = "spo2_night_auto"
         const val PREF_WEAR_DETECT = "wear_detect_enabled"
+        const val PREF_BP_PRIVATE = "bp_private_calibrated"
+        const val PREF_BP_REF_SYS = "bp_private_ref_sys"
+        const val PREF_BP_REF_DIA = "bp_private_ref_dia"
         const val PREF_WATCH_TIME_SYNC_AT = "watch_time_sync_at"
         const val WATCH_TIME_TIMEOUT_MS = 8_000L
 
@@ -1205,6 +1252,7 @@ class HBandBleManager(
                     currentDistance = reading.distanceMeters ?: currentDistance
                     onSportReading(deviceId, reading)
                 }
+                sync.wearDetectActive = _wearDetectState.value.supported && _wearDetectState.value.enabled
                 val pull = watchSettingsMutex.withLock {
                     if (!currentSettingsClient(sync)) return@launch
                     sync.pullHistoryWithoutSleep(caps, deviceId, deviceModel) {
@@ -1213,7 +1261,8 @@ class HBandBleManager(
                 }
                 if (!currentSettingsClient(sync)) return@launch
                 _historySyncState.value = pull.state
-                val telemetries = pull.samples.map { it.telemetry }
+                rememberHistoryWear(pull.samples)
+                val telemetries = historyTelemetries(pull.samples)
                 if (telemetries.isNotEmpty()) {
                     onHistorySamples(telemetries)
                     lastValidBp.rememberFromHistory(telemetries)
@@ -1306,10 +1355,15 @@ class HBandBleManager(
                 Log.i(TAG, "onDataChange(HeartData): ${heart.data} bpm")
                 if (!acceptStageSample(generation)) return@IHeartDataListener
                 latchLiveHardwareLink()
-                if (heart.data in 30..240) {
-                    currentHeartRate = heart.data
-                    ppgCycleGotReading = true
-                    emitRealTelemetry(mac, name)
+                when (WatchReadingFilter.heart(heart.heartStatus?.name, heart.data)) {
+                    WatchReadingFilter.Verdict.ACCEPT -> {
+                        markWorn()
+                        currentHeartRate = heart.data
+                        ppgCycleGotReading = true
+                        emitRealTelemetry(mac, name)
+                    }
+                    WatchReadingFilter.Verdict.WEAR_OFF -> markOffWrist("FC")
+                    else -> Unit
                 }
             },
         )
@@ -1331,10 +1385,15 @@ class HBandBleManager(
             Log.i(TAG, "onSpO2HADataChange: ${data.value}%")
             if (!acceptStageSample(generation)) return@ISpo2hDataListener
             latchLiveHardwareLink()
-            if (data.value in 50..100) {
-                currentSpO2 = data.value
-                ppgCycleGotReading = true
-                emitRealTelemetry(mac, name)
+            when (WatchReadingFilter.spo2(data.deviceState?.name, data.value)) {
+                WatchReadingFilter.Verdict.ACCEPT -> {
+                    markWorn()
+                    currentSpO2 = data.value
+                    ppgCycleGotReading = true
+                    emitRealTelemetry(mac, name)
+                }
+                WatchReadingFilter.Verdict.WEAR_OFF -> markOffWrist("SpO2")
+                else -> Unit
             }
         }
         activeSpo2Listener = listener
@@ -1389,7 +1448,7 @@ class HBandBleManager(
                     bpDetectRetry.onAck(success = false, nowElapsedMs = SystemClock.elapsedRealtime())
                     ppgStageGeneration++
                     runCatching {
-                        vpManager.stopDetectBP(IBleWriteResponse {}, EBPDetectModel.DETECT_MODEL_PUBLIC)
+                        vpManager.stopDetectBP(IBleWriteResponse {}, bpDetectModel())
                     }
                     mainHandler.postDelayed({ runHrvStage() }, PPG_STAGE_GAP_MS)
                 } else {
@@ -1400,20 +1459,29 @@ class HBandBleManager(
                 Log.i(TAG, "onDataChange(BpData): ${data.highPressure}/${data.lowPressure} (progress=${data.progress})")
                 if (!acceptStageSample(generation)) return@IBPDetectDataListener
                 latchLiveHardwareLink()
-                if (data.highPressure in 60..240 && data.lowPressure in 30..160) {
-                    currentSystolic = data.highPressure
-                    currentDiastolic = data.lowPressure
-                    lastValidBp.remember(data.highPressure, data.lowPressure, System.currentTimeMillis())
-                    lastBpSuccessElapsedMs = SystemClock.elapsedRealtime()
-                    ppgCycleGotReading = true
-                    emitRealTelemetry(mac, name)
+                when (
+                    WatchReadingFilter.bloodPressure(
+                        data.status?.name, data.isHaveProgress, data.progress, data.highPressure, data.lowPressure,
+                    )
+                ) {
+                    WatchReadingFilter.Verdict.ACCEPT -> {
+                        markWorn()
+                        currentDiastolic = data.lowPressure
+                        currentSystolic = data.highPressure
+                        lastValidBp.remember(data.highPressure, data.lowPressure, System.currentTimeMillis())
+                        lastBpSuccessElapsedMs = SystemClock.elapsedRealtime()
+                        ppgCycleGotReading = true
+                        emitRealTelemetry(mac, name)
+                    }
+                    WatchReadingFilter.Verdict.WEAR_OFF -> markOffWrist("PA")
+                    else -> Unit
                 }
             },
-            EBPDetectModel.DETECT_MODEL_PUBLIC,
+            bpDetectModel(),
         )
         mainHandler.postDelayed({
             if (generation != ppgStageGeneration) return@postDelayed
-            vpManager.stopDetectBP(IBleWriteResponse {}, EBPDetectModel.DETECT_MODEL_PUBLIC)
+            vpManager.stopDetectBP(IBleWriteResponse {}, bpDetectModel())
             mainHandler.postDelayed({ runHrvStage() }, PPG_STAGE_GAP_MS)
         }, BP_STAGE_TIMEOUT_MS)
     }
@@ -1578,7 +1646,7 @@ class HBandBleManager(
         runCatching { vpManager.stopDetectHeart(IBleWriteResponse {}) }
         activeSpo2Listener?.let { runCatching { vpManager.stopDetectSPO2H(IBleWriteResponse {}, it) } }
         activeSpo2Listener = null
-        runCatching { vpManager.stopDetectBP(IBleWriteResponse {}, EBPDetectModel.DETECT_MODEL_PUBLIC) }
+        runCatching { vpManager.stopDetectBP(IBleWriteResponse {}, bpDetectModel()) }
         activeHrvListener?.let { runCatching { vpManager.stopDetectHrv(BleWriteResponse {}, it) } }
         activeHrvListener = null
     }
@@ -2611,12 +2679,23 @@ class HBandBleManager(
         timestamp: String,
         realSensorData: Boolean,
         nowMs: Long = System.currentTimeMillis(),
+    ): HBandTelemetry {
+        val liveBp = lastValidBp.resolve(currentSystolic, currentDiastolic, nowMs)
+        return liveSnapshotWith(mac, model, timestamp, realSensorData, liveBp)
+    }
+
+    private fun liveSnapshotWith(
+        mac: String,
+        model: String,
+        timestamp: String,
+        realSensorData: Boolean,
+        liveBp: com.example.data.model.BloodPressure,
     ): HBandTelemetry = HBandTelemetry(
         deviceId = mac,
         deviceModel = model,
         timestamp = timestamp,
         heartRate = currentHeartRate,
-        bloodPressure = lastValidBp.resolve(currentSystolic, currentDiastolic, nowMs),
+        bloodPressure = liveBp,
         spO2 = currentSpO2,
         temperatureCelsius = currentTemp,
         steps = currentSteps,
@@ -2625,6 +2704,12 @@ class HBandBleManager(
         hrvScore = currentHrvScore,
         sleepSummary = SleepSummary(0, 0, 0),
         isRealSensorData = realSensorData,
+        wearStatus = liveWorn,
+        measurementObservedAtMs = lastMeasurementAtMs,
+        bpObservedAtMs = if (liveBp.systolic > 0) {
+            if (currentSystolic > 0 && currentDiastolic > 0) currentBpAtMs else lastValidBp.last?.observedAtMs ?: 0L
+        } else 0L,
+        bpMethod = if (liveBp.systolic > 0) bpMethod() else null,
     )
 
     @SuppressLint("MissingPermission")
@@ -2745,6 +2830,9 @@ class HBandBleManager(
         cumulativeRscSteps = 0
         lastRscCadence = 0
         lastKnownWorn = null
+        lastMeasurementAtMs = 0L
+        currentBpAtMs = 0L
+        liveWorn = null
         _latestTelemetry.value = null
     }
 
@@ -2891,6 +2979,60 @@ class HBandBleManager(
                 _autoMeasureState.value = _autoMeasureState.value.copy(
                     spo2NightAutoEnabled = result, spo2Confirmation = WatchSettingConfirmation.CONFIRMED,
                 )
+            }
+        }
+    }
+
+    /**
+     * Calibra a PA do relógio com uma medição de referência feita com aparelho de braço
+     * (modo privado do SDK Veepoo). `null` desfaz a calibração e volta ao modelo geral.
+     * Só vale como calibrada depois que o relógio confirma (SETTING_PRIVATE_SUCCESS).
+     */
+    fun setBloodPressureCalibration(reference: Pair<Int, Int>?) {
+        val current = _bpCalibrationState.value
+        if (current.confirmation == WatchSettingConfirmation.PENDING) return
+        val (sys, dia) = reference ?: (current.referenceSystolic to current.referenceDiastolic)
+        if (reference != null && !BpCalibrationUiState.isValidReference(sys, dia)) {
+            _bpCalibrationState.value = current.copy(
+                confirmation = WatchSettingConfirmation.UNCONFIRMED,
+                message = "Valores de referência fora da faixa (sistólica 80–200, diastólica 50–120, sistólica maior).",
+            )
+            return
+        }
+        if (!hasLiveHardwareSession() || !_capabilities.value.isSupportBp) {
+            _bpCalibrationState.value = current.copy(
+                confirmation = WatchSettingConfirmation.UNCONFIRMED,
+                message = "Conecte o relógio para calibrar a pressão.",
+            )
+            return
+        }
+        val sync = historyClient()
+        _bpCalibrationState.value = current.copy(confirmation = WatchSettingConfirmation.PENDING, message = "")
+        runWatchSetting(sync, onUnconfirmed = {
+            if (_bpCalibrationState.value.confirmation == WatchSettingConfirmation.PENDING)
+                _bpCalibrationState.value = _bpCalibrationState.value.copy(
+                    confirmation = WatchSettingConfirmation.UNCONFIRMED,
+                    message = "O relógio não confirmou a calibração. Tente de novo com ele perto do celular.",
+                )
+        }) {
+            val open = reference != null
+            val data = sync.applyBpCalibration(open, sys.coerceAtLeast(1), dia.coerceAtLeast(1))
+            val private = sync.confirmedBpPrivate(data)
+            if (currentSettingsClient(sync) && private != null) {
+                prefs.edit()
+                    .putBoolean(PREF_BP_PRIVATE, private)
+                    .putInt(PREF_BP_REF_SYS, if (private) sys else 0)
+                    .putInt(PREF_BP_REF_DIA, if (private) dia else 0)
+                    .apply()
+                _bpCalibrationState.value = BpCalibrationUiState(
+                    calibrated = private,
+                    referenceSystolic = if (private) sys else 0,
+                    referenceDiastolic = if (private) dia else 0,
+                    confirmation = WatchSettingConfirmation.CONFIRMED,
+                    message = if (private) "Pressão calibrada no relógio com $sys/$dia mmHg."
+                        else "Calibração removida. O relógio voltou ao modelo geral.",
+                )
+                sync.bpMethod = bpMethod()
             }
         }
     }
@@ -3113,7 +3255,7 @@ class HBandBleManager(
         stopTemperatureMonitoring()
         runCatching { vpManager.stopDetectHeart(IBleWriteResponse {}) }
         activeSpo2Listener?.let { runCatching { vpManager.stopDetectSPO2H(IBleWriteResponse {}, it) } }
-        runCatching { vpManager.stopDetectBP(IBleWriteResponse {}, EBPDetectModel.DETECT_MODEL_PUBLIC) }
+        runCatching { vpManager.stopDetectBP(IBleWriteResponse {}, bpDetectModel()) }
         activeHrvListener?.let { runCatching { vpManager.stopDetectHrv(BleWriteResponse {}, it) } }
         return true
     }
@@ -3171,7 +3313,7 @@ class HBandBleManager(
         invalidateSettingConfirmations()
         postHandshakeJob?.cancel()
         historySync?.cancelled = true
-        val sync = VeepooHistorySync(vpManager, mainHandler)
+        val sync = VeepooHistorySync(vpManager, mainHandler).also { it.bpMethod = bpMethod() }
         historySync = sync
         val initialAutoRevision = autoMeasureRevision
         val initialSpo2Revision = spo2SettingRevision
@@ -3240,6 +3382,7 @@ class HBandBleManager(
                     }
                 }
                 if (sync.cancelled || userRequestedDisconnect) return@launch
+                sync.wearDetectActive = _wearDetectState.value.supported && _wearDetectState.value.enabled
                 val pull = sync.pullHistory(
                     caps = caps,
                     deviceId = queryDeviceId,
@@ -3252,9 +3395,8 @@ class HBandBleManager(
                 )
                 if (historySync !== sync || sync.cancelled || !queryContext.isActive || userRequestedDisconnect) return@launch
                 _historySyncState.value = pull.state
-                lastKnownWorn = pull.samples.mapNotNull { it.worn }.lastOrNull() ?: lastKnownWorn
-                _wearDetectState.value = _wearDetectState.value.copy(lastWorn = lastKnownWorn)
-                val telemetries = pull.samples.map { it.telemetry }
+                rememberHistoryWear(pull.samples)
+                val telemetries = historyTelemetries(pull.samples)
                 if (telemetries.isNotEmpty()) {
                     onHistorySamples(telemetries)
                     lastValidBp.rememberFromHistory(telemetries)
@@ -3294,6 +3436,19 @@ class HBandBleManager(
             }
         }
     }
+
+    private fun rememberHistoryWear(samples: List<VeepooHistoryMapper.MappedSample>) {
+        lastKnownWorn = samples.maxByOrNull { if (it.worn != null) it.epochMs else Long.MIN_VALUE }
+            ?.worn ?: lastKnownWorn
+        _wearDetectState.value = _wearDetectState.value.copy(lastWorn = lastKnownWorn)
+    }
+
+    /** Pacote fora do pulso sem passos/sono não tem nada a guardar; o estado de uso já foi lido. */
+    private fun historyTelemetries(samples: List<VeepooHistoryMapper.MappedSample>): List<HBandTelemetry> =
+        samples.map { it.telemetry }.filter { t ->
+            t.heartRate > 0 || t.spO2 > 0 || t.steps > 0 || t.temperatureCelsius > 0f || t.hrvScore > 0 ||
+                (t.bloodPressure.systolic > 0 && t.bloodPressure.diastolic > 0) || t.sleepSummary.totalSleepMinutes > 0
+        }
 
     private fun applyAutoMeasureUi(items: List<AutoMeasureData>, spo2Night: Boolean?, updateReadTime: Boolean = true) {
         val pulse = items.firstOrNull { it.funType == EAutoMeasureType.PULSE_RATE }
@@ -3358,7 +3513,7 @@ class HBandBleManager(
     private fun historyClient(): VeepooHistorySync {
         val existing = historySync
         if (existing != null && !existing.cancelled) return existing
-        return VeepooHistorySync(vpManager, mainHandler).also { historySync = it }
+        return VeepooHistorySync(vpManager, mainHandler).also { it.bpMethod = bpMethod(); historySync = it }
     }
 
     private fun cancelHistorySync() {

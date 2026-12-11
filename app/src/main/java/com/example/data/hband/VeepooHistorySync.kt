@@ -38,6 +38,10 @@ import com.veepoo.protocol.model.settings.CustomSetting
 import com.veepoo.protocol.model.settings.CustomSettingData
 import com.veepoo.protocol.model.settings.AllSetSetting
 import com.veepoo.protocol.model.settings.CheckWearSetting
+import com.veepoo.protocol.model.settings.BpSetting
+import com.veepoo.protocol.model.datas.BpSettingData
+import com.veepoo.protocol.model.enums.EBPStatus
+import com.veepoo.protocol.listener.data.IBPSettingDataListener
 import com.veepoo.protocol.model.settings.ReadOriginSetting
 import com.veepoo.protocol.model.settings.ReadSleepSetting
 import kotlinx.coroutines.delay
@@ -58,6 +62,14 @@ class VeepooHistorySync(
 
     @Volatile
     var cancelled: Boolean = false
+
+    /** Modo de PA configurado no relógio (vai junto da PA do histórico como proveniência). */
+    @Volatile
+    var bpMethod: String? = null
+
+    /** Detecção de uso no pulso ligada e suportada no relógio (só então `wear = 0` é confiável). */
+    @Volatile
+    var wearDetectActive: Boolean = false
 
     data class HandshakeExtras(
         val batteryPercent: Int? = null,
@@ -398,6 +410,29 @@ class VeepooHistorySync(
         }
     }
 
+    /**
+     * Calibração da PA no relógio (modo privado do SDK Veepoo): grava a PA de
+     * referência medida com aparelho de braço. `open=false` volta ao modelo geral.
+     */
+    suspend fun applyBpCalibration(open: Boolean, systolic: Int, diastolic: Int): BpSettingData? {
+        val setting = BpSetting(open, systolic, diastolic)
+        return awaitResult(SETTINGS_TIMEOUT_MS) { done, fail ->
+            vpManager.settingDetectBP(
+                ackLogger(),
+                IBPSettingDataListener { data ->
+                    if (data == null) fail("empty") else done(data)
+                },
+                setting,
+            )
+        }
+    }
+
+    fun confirmedBpPrivate(data: BpSettingData?): Boolean? = when (data?.status) {
+        EBPStatus.SETTING_PRIVATE_SUCCESS -> true
+        EBPStatus.SETTING_NORMAL_SUCCESS -> false
+        else -> null
+    }
+
     suspend fun applyWearDetect(enabled: Boolean): CheckWearData? {
         val setting = CheckWearSetting().apply { isOpen = enabled }
         return awaitResult(SETTINGS_TIMEOUT_MS) { done, fail ->
@@ -687,7 +722,7 @@ class VeepooHistorySync(
         onFail: (String) -> Unit,
     ): IOriginProgressListener {
         fun addOrigin(origin: OriginData?) {
-            val mapped = origin?.let { VeepooHistoryMapper.fromOrigin(it, deviceId, deviceModel) }
+            val mapped = origin?.let { VeepooHistoryMapper.fromOrigin(it, deviceId, deviceModel, bpMethod, wearDetectActive) }
             if (mapped != null) sink += mapped
         }
 

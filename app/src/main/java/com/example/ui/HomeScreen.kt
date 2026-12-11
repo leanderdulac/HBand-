@@ -117,6 +117,7 @@ fun HomeScreen(
     val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
     val autoMeasureState by viewModel.autoMeasureState.collectAsStateWithLifecycle()
     val wearDetectState by viewModel.wearDetectState.collectAsStateWithLifecycle()
+    val bpCalibrationState by viewModel.bpCalibrationState.collectAsStateWithLifecycle()
     val watchClockState by viewModel.watchClockState.collectAsStateWithLifecycle()
     val watchAutoMeasureState by viewModel.watchAutoMeasureState.collectAsStateWithLifecycle()
     val historySyncState by viewModel.historySyncState.collectAsStateWithLifecycle()
@@ -373,6 +374,8 @@ fun HomeScreen(
                     onAutoMeasureChange = { viewModel.setBandAutoMeasure(it) },
                     onSpo2AutoChange = { viewModel.setBandSpo2AutoDetect(it) },
                     onWearDetectChange = { viewModel.setBandWearDetect(it) },
+                    bpCalibrationState = bpCalibrationState,
+                    onBpCalibrate = { viewModel.setBandBpCalibration(it) },
                     onSyncHistory = { viewModel.requestHistorySync() },
                     watchClockState = watchClockState,
                     onSyncWatchTime = { viewModel.syncWatchTime() },

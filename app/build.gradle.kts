@@ -60,8 +60,8 @@ android {
     applicationId = "br.com.next2u.saude.paciente"
     minSdk = 24
     targetSdk = 36
-    versionCode = 29
-    versionName = "1.8.7"
+    versionCode = 30
+    versionName = "1.8.8"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("boolean", "BLE_LAB", "false")

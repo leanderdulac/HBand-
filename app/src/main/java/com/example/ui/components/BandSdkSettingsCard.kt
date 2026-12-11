@@ -80,6 +80,8 @@ fun BandSdkSettingsCard(
     onStartFindByPhone: () -> Unit = {},
     onStopFindByPhone: () -> Unit = {},
     onHealthRemindChange: (Boolean) -> Unit = {},
+    bpCalibration: com.example.data.hband.BpCalibrationUiState = com.example.data.hband.BpCalibrationUiState(),
+    onBpCalibrate: (Pair<Int, Int>?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -195,6 +197,10 @@ fun BandSdkSettingsCard(
                 onCheckedChange = onWearDetectChange,
             )
             if (wearDetect.supported) WatchSettingFeedback(wearDetect.confirmation, "wear_detect_result")
+
+            if (capabilities.isSupportBp) {
+                BpCalibrationSection(state = bpCalibration, enabled = actionsEnabled, onCalibrate = onBpCalibrate)
+            }
 
             if (historySync.isRunning) {
                 Column {
