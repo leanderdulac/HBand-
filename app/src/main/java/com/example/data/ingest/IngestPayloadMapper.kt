@@ -1,5 +1,7 @@
 package com.example.data.ingest
 
+import com.example.data.hband.VeepooHistoryMapper
+import com.example.data.hband.WatchReadingFilter
 import com.example.data.model.HBandTelemetry
 import org.json.JSONObject
 
@@ -46,6 +48,9 @@ object IngestPayloadMapper {
     // Core schemas.py at 75e5e02c839f381069212bb7c7d3a2befa491b83; not a full ingest validator.
     private val ingestSources = setOf("companion_manual", "ble_sim", "ble_hband", "http")
     private val filterTypes = setOf("BMO", "Wavelet", "Butterworth", "Raw", "Adaptive")
+    private val bpMethods = setOf(WatchReadingFilter.BP_METHOD_PUBLIC, WatchReadingFilter.BP_METHOD_PRIVATE)
+    const val WATCH_INGEST_SOURCE = "ble_hband"
+    const val WATCH_FILTER_TYPE = "Raw"
     private val coreFloatDecimal = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
     private fun coreFloatNumber(value: Any?): Double? {
@@ -135,7 +140,8 @@ object IngestPayloadMapper {
 
         val sys = telemetry.bloodPressure.systolic
         val dia = telemetry.bloodPressure.diastolic
-        if (sys > 0 && dia > 0) {
+        val snapshotMs = VeepooHistoryMapper.parseIsoToMillis(telemetry.timestamp)
+        if (sys > 0 && dia > 0 && WatchReadingFilter.bpBelongsToSnapshot(snapshotMs, telemetry.bpObservedAtMs)) {
             json.put(
                 "blood_pressure",
                 JSONObject().apply {
@@ -143,6 +149,7 @@ object IngestPayloadMapper {
                     put("diastolic", dia)
                 }
             )
+            telemetry.bpMethod?.takeIf { it in bpMethods }?.let { json.put("bp_method", it) }
         }
 
         if (telemetry.spO2 > 0) json.put("spo2", telemetry.spO2)
@@ -152,6 +159,13 @@ object IngestPayloadMapper {
         if (telemetry.distanceMeters > 0f) json.put("distance", telemetry.distanceMeters.toDouble())
         if (telemetry.hrvScore > 0) json.put("hrv_score", telemetry.hrvScore)
         json.put("is_real_sensor_data", telemetry.isRealSensorData)
+        telemetry.wearStatus?.let { json.put("wear_status", it) }
+        if (telemetry.isRealSensorData) {
+            // Pacote do SDK do relógio (VE30/HBand). O app não filtra a onda:
+            // os valores já vêm calculados pelo firmware.
+            json.put("ingest_source", WATCH_INGEST_SOURCE)
+            json.put("filter_type", WATCH_FILTER_TYPE)
+        }
         json.put("service", SERVICE_NAME)
         return json.toString(2)
     }
@@ -224,6 +238,8 @@ object IngestPayloadMapper {
         if (calories != null) normalized.put("calories", calories)
         if (hrv != null && hrv > 0) normalized.put("hrv_score", hrv)
         if (isReal != null) normalized.put("is_real_sensor_data", isReal)
+        if (jsonObj.has("wear_status") && !jsonObj.isNull("wear_status")) normalized.put("wear_status", jsonObj.get("wear_status"))
+        if (jsonObj.has("bp_method") && normalized.has("blood_pressure")) normalized.put("bp_method", jsonObj.get("bp_method"))
         // Preserve declared provenance exactly; absence is not evidence of any source.
         if (jsonObj.has("ingest_source")) normalized.put("ingest_source", jsonObj.get("ingest_source"))
         if (jsonObj.has("filter_type")) normalized.put("filter_type", jsonObj.get("filter_type"))
@@ -271,17 +287,20 @@ class IngestDeduper(
 ) {
     private var lastSignature: String? = null
     private var lastAt: Long = 0L
+    private var lastMeasurementAt: Long = 0L
 
     /** Serial collector only: a failed local save must not consume its deduplication slot. */
     suspend fun saveIfNeeded(telemetry: HBandTelemetry, save: suspend (HBandTelemetry) -> Unit) {
         val previousSignature = lastSignature
         val previousAt = lastAt
+        val previousMeasurementAt = lastMeasurementAt
         if (!shouldEnqueue(telemetry)) return
         try {
             save(telemetry)
         } catch (error: Throwable) {
             lastSignature = previousSignature
             lastAt = previousAt
+            lastMeasurementAt = previousMeasurementAt
             throw error
         }
     }
@@ -289,6 +308,17 @@ class IngestDeduper(
     fun shouldEnqueue(telemetry: HBandTelemetry, nowMs: Long = elapsedMs()): Boolean {
         if (!telemetry.isRealSensorData) return false
         if (!IngestPayloadMapper.isIngestible(telemetry)) return false
+        // O relógio disse que está fora do pulso: nada de FC/SpO2/PA vai ao Core.
+        if (telemetry.wearStatus == false) return false
+        // Quadro ao vivo com marca de medição: só sai quando há medição nova.
+        // Passos/temperatura atualizados não reenviam a FC/SpO2 antiga com hora nova.
+        if (telemetry.measurementObservedAtMs > 0L) {
+            if (telemetry.measurementObservedAtMs <= lastMeasurementAt) return false
+            lastMeasurementAt = telemetry.measurementObservedAtMs
+            lastSignature = null
+            lastAt = nowMs
+            return true
+        }
         // Compare every measurement persisted by the live recorder, not just the core vitals.
         // Timestamp/model metadata alone still do not bypass the existing elapsed interval.
         val signature = listOf(

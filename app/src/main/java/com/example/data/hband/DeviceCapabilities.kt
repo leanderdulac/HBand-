@@ -73,6 +73,20 @@ data class WearDetectUiState(
     val confirmation: WatchSettingConfirmation = WatchSettingConfirmation.UNKNOWN,
 )
 
+/** Calibração da PA do relógio (modo privado Veepoo) com referência de aparelho de braço. */
+data class BpCalibrationUiState(
+    val calibrated: Boolean = false,
+    val referenceSystolic: Int = 0,
+    val referenceDiastolic: Int = 0,
+    val confirmation: WatchSettingConfirmation = WatchSettingConfirmation.UNKNOWN,
+    val message: String = "",
+) {
+    companion object {
+        fun isValidReference(systolic: Int, diastolic: Int): Boolean =
+            systolic in 80..200 && diastolic in 50..120 && systolic > diastolic
+    }
+}
+
 data class HistorySyncUiState(
     val isRunning: Boolean = false,
     val phase: String = "idle",

@@ -97,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val deviceCapabilities: StateFlow<DeviceCapabilities> = bleManager.capabilities
     val autoMeasureState: StateFlow<AutoMeasureUiState> = bleManager.autoMeasureState
     val wearDetectState: StateFlow<WearDetectUiState> = bleManager.wearDetectState
+    val bpCalibrationState: StateFlow<com.example.data.hband.BpCalibrationUiState> = bleManager.bpCalibrationState
     val watchClockState = bleManager.watchClockState
 
     fun syncWatchTime() = bleManager.requestWatchTimeSync()
@@ -416,6 +417,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) "Pedido para ativar a medição de oxigênio à noite. Confira o estado nas opções do relógio."
             else "Pedido para desativar a medição de oxigênio à noite. Confira o estado nas opções do relógio."
         )
+    }
+
+    fun setBandBpCalibration(reference: Pair<Int, Int>?) {
+        bleManager.setBloodPressureCalibration(reference)
     }
 
     fun setBandWearDetect(enabled: Boolean) {

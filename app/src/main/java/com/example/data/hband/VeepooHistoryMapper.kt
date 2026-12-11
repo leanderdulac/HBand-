@@ -33,6 +33,9 @@ object VeepooHistoryMapper {
         origin: OriginData,
         deviceId: String,
         deviceModel: String,
+        bpMethod: String? = null,
+        // Só com a detecção de uso ligada no relógio o `wear = 0` significa "fora do pulso".
+        wearDetectActive: Boolean = false,
     ): MappedSample? {
         val epochMs = epochMsOf(origin.getmTime(), origin.date)
         if (epochMs <= 0L) return null
@@ -45,17 +48,13 @@ object VeepooHistoryMapper {
         val distance = VeepooSportReading.kilometersToMeters(origin.disValue) ?: 0f
         val temp = origin.temperature.toFloat().takeIf { it in 30f..43f } ?: 0f
         val spo2 = extractOriginSpo2(origin)
-        val worn = when (origin.wear) {
-            0 -> false
-            1, 2 -> true
-            else -> null
-        }
+        val worn = WatchReadingFilter.originWorn(origin.wear)
 
         if (heart == 0 && sys == 0 && dia == 0 && steps == 0 && spo2 == 0 && temp == 0f) {
             return null
         }
 
-        return MappedSample(
+        val mapped = MappedSample(
             telemetry = HBandTelemetry(
                 deviceId = deviceId,
                 deviceModel = deviceModel,
@@ -70,11 +69,18 @@ object VeepooHistoryMapper {
                 hrvScore = 0,
                 sleepSummary = SleepSummary(0, 0, 0),
                 isRealSensorData = true,
+                wearStatus = if (wearDetectActive) worn else null,
+                bpMethod = if (sys > 0 && dia > 0) bpMethod else null,
             ),
             epochMs = epochMs,
             worn = worn,
             kind = MappedSample.Kind.ORIGIN,
         )
+        if (!wearDetectActive || worn != false) return mapped
+        // Fora do pulso: FC/PA/SpO2/temperatura desse pacote não são do paciente.
+        // Passos continuam; sem passos, o pacote só serve para o estado de uso.
+        val stripped = WatchReadingFilter.withoutOffWristVitals(mapped.telemetry)
+        return mapped.copy(telemetry = stripped)
     }
 
     fun fromSleep(

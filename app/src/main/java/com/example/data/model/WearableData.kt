@@ -61,7 +61,16 @@ data class HBandTelemetry(
     val sleepSummary: SleepSummary,
     // true somente quando os valores vieram de um pacote GATT real do dispositivo;
     // false para snapshots gerados por spot-check manual ou pelo simulador de teste.
-    val isRealSensorData: Boolean = false
+    val isRealSensorData: Boolean = false,
+    // Uso no pulso informado pelo próprio relógio (null = relógio não informou).
+    val wearStatus: Boolean? = null,
+    // Instante (epoch ms) da última medição nova de FC/SpO2/PA/VFC deste quadro ao vivo.
+    // 0 = quadro sem essa marca (histórico ou caminho antigo).
+    val measurementObservedAtMs: Long = 0L,
+    // Instante em que a PA deste quadro foi medida (0 = a PA é do próprio pacote).
+    val bpObservedAtMs: Long = 0L,
+    // Modo de PA do relógio: "ppg_public" (modelo geral) ou "ppg_private" (calibrado com manguito).
+    val bpMethod: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

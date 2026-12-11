@@ -77,6 +77,20 @@ class LiveVitalCarryTest {
         assertEquals(LastValidBloodPressure.DEFAULT_FRESHNESS_MS, 60 * 60 * 1000L)
     }
 
+    @Test fun carried_bp_stays_on_screen_but_is_not_resent_to_core_as_new() {
+        lastValidBp().remember(130, 85, System.currentTimeMillis() - 20 * 60 * 1000L)
+        manager.javaClass.getDeclaredMethod("setCurrentHeartRate", Int::class.java)
+            .apply { isAccessible = true }.invoke(manager, 68)
+        val snapshot = manager.createTelemetrySnapshot(device)
+        assertEquals(130, snapshot.bloodPressure.systolic) // tela continua mostrando a última PA
+        assertTrue(snapshot.measurementObservedAtMs > 0L) // FC nova marcou medição
+        val json = org.json.JSONObject(
+            com.example.data.ingest.IngestPayloadMapper.telemetryToJson(snapshot.copy(isRealSensorData = true), "SYNTH")
+        )
+        assertTrue(!json.has("blood_pressure")) // PA de 20 min atrás não volta ao Core como nova
+        assertEquals(68, json.getInt("heart_rate"))
+    }
+
     private fun invokeEmit() {
         HBandBleManager::class.java.getDeclaredMethod("emitRealTelemetry", String::class.java, String::class.java)
             .apply { isAccessible = true }
