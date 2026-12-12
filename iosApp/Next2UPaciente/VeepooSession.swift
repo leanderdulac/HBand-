@@ -34,6 +34,14 @@ final class VeepooSession: NSObject, ObservableObject {
     @Published var diastolic: Int = 0
     @Published private(set) var stepsUpdatedAt: Date?
     @Published private(set) var bloodUpdatedAt: Date?
+    /// O firmware avisou que o sensor perdeu o pulso. A leitura daquele instante não entra.
+    @Published var offWrist = false
+    /// Modo privado da PA, só depois que o relógio confirma.
+    @Published var bpCalibrated = false
+    @Published var bpReferenceSystolic = 0
+    @Published var bpReferenceDiastolic = 0
+    @Published var bpCalibrationMessage = ""
+    @Published var bpCalibrationPending = false
     @Published var batteryPercent: Int?
     /// Última carga REAL lida do relógio (guardada no aparelho): a tela mostra mesmo desconectado.
     @Published private(set) var rememberedBatteryPercent: Int?
@@ -111,6 +119,18 @@ final class VeepooSession: NSObject, ObservableObject {
     private var heartRunning = false
     private var spo2Running = false
     private var bloodRunning = false
+    /// Modo da PA que está em curso (0 geral, 1 privado). O stop usa o mesmo.
+    private var bloodTestModeInFlight: UInt = 0
+    private var liveWearKnown = false
+    private var liveWearOn = true
+    private var lastMeasurementAtMs: Int64 = 0
+    private var bpObservedAtMs: Int64 = 0
+    /// Leitura explícita da detecção de uso: 1 ligada, 2 desligada. Nil = ainda não leu.
+    private var wearDetectRead: Int?
+    private var bpCalibrationAttempt: UUID?
+    private static let bpPrivateKey = "bp_private_calibrated"
+    private static let bpRefSysKey = "bp_ref_sys"
+    private static let bpRefDiaKey = "bp_ref_dia"
     private var bloodUnsupported = false
     private var bloodWaiter: CheckedContinuation<Void, Never>?
     private var lastStepPullAt = Date.distantPast
@@ -217,6 +237,15 @@ final class VeepooSession: NSObject, ObservableObject {
            UserDefaults.standard.object(forKey: Self.batteryPctKey) != nil {
             let pct = UserDefaults.standard.integer(forKey: Self.batteryPctKey)
             if (0...100).contains(pct) { rememberedBatteryPercent = pct; rememberedBatteryAt = at }
+        }
+        if UserDefaults.standard.bool(forKey: Self.bpPrivateKey) {
+            let sys = UserDefaults.standard.integer(forKey: Self.bpRefSysKey)
+            let dia = UserDefaults.standard.integer(forKey: Self.bpRefDiaKey)
+            if WatchReadingFilter.isValidBpReference(systolic: sys, diastolic: dia) {
+                bpCalibrated = true
+                bpReferenceSystolic = sys
+                bpReferenceDiastolic = dia
+            }
         }
         manager.isLogEnable = true
         manager.is24HourFormat = true
@@ -1090,6 +1119,7 @@ final class VeepooSession: NSObject, ObservableObject {
         manager.automaticConnection = false
         manager.veepooSDKDisconnectDevice()
         hardwareReady = false
+        offWrist = false
         connected = nil
         bleConnectionLabel = "Desligado pelo usuário"
         sessionMessage = "Desconexão solicitada."
@@ -1182,6 +1212,8 @@ final class VeepooSession: NSObject, ObservableObject {
         bleConnectionLabel = "Relógio pronto"
         sessionMessage = "Relógio pronto. Lendo os dados gravados no relógio."
         note("Handshake. Para sensores ao vivo, ajusta a medição automática e lê o histórico.")
+        refreshWearDetection()
+        refreshBloodPressureMode()
         // Link (re)established, e.g. after state restoration: push what queued meanwhile.
         flushQueueOnly()
         IngestBackground.schedule()
@@ -1403,9 +1435,12 @@ final class VeepooSession: NSObject, ObservableObject {
         manager.peripheralManage.veepooSDKTestHeartStart(true) { [weak self] state, value in
             BleMain.run {
                 guard let self else { return }
-                if state.rawValue == 1, value >= 30, value <= 240 {
+                switch WatchReadingFilter.heart(rawState: Int(state.rawValue), bpm: Int(value)) {
+                case .accept:
+                    self.markWorn()
                     self.heartRate = Int(value)
                     self.lastSampleAt = Date()
+                    self.noteMeasurement()
                     self.sessionMessage = "Batimentos: \(value) bpm (leitura do relógio)."
                     HeartAlertDelivery.evaluate(heartRate: Int(value))
                     guard self.heartRunning else { return }
@@ -1418,12 +1453,13 @@ final class VeepooSession: NSObject, ObservableObject {
                         self.stopHeart()
                         self.startOxygen()
                     }
+                    return
+                case .wearOff:
+                    self.markOffWrist()
+                case .busy, .notFinal, .outOfRange:
+                    break
                 }
                 // 2 = não está no pulso, 3 = relógio ocupado, 4 = encerrado: o teste já acabou.
-                if state.rawValue == 2 {
-                    self.sessionMessage = "O relógio não está no pulso."
-                    self.note("Relógio fora do pulso.")
-                }
                 if state.rawValue >= 2, self.heartRunning {
                     // stopHeart envia o comando enquanto a flag ainda é true.
                     self.stopHeart()
@@ -1448,17 +1484,25 @@ final class VeepooSession: NSObject, ObservableObject {
             BleMain.run {
                 guard let self else { return }
                 guard self.spo2Running else { return }
-                // 2 fora do pulso, 3 ocupado, 4 encerrado, 5 sem SpO₂: o teste já acabou.
-                if state.rawValue >= 2 {
-                    self.continueAfterOxygen(reason: "SpO₂ encerrado pelo relógio (\(state.rawValue))")
-                    return
-                }
-                if value >= 50, value <= 100 {
+                switch WatchReadingFilter.spo2(rawState: Int(state.rawValue), value: Int(value)) {
+                case .accept:
+                    self.markWorn()
                     self.spo2 = Int(value)
                     self.lastSampleAt = Date()
+                    self.noteMeasurement()
                     self.cycleGotReading = true
                     self.recordAndFlush()
                     self.continueAfterOxygen(reason: "SpO₂ lido")
+                case .wearOff:
+                    self.markOffWrist()
+                    self.continueAfterOxygen(reason: "SpO₂ fora do pulso")
+                case .busy:
+                    self.continueAfterOxygen(reason: "SpO₂ relógio ocupado")
+                case .notFinal, .outOfRange:
+                    // 4 encerrado, 5 sem SpO₂, 6 calibrando: sem valor novo.
+                    if state.rawValue >= 2 {
+                        self.continueAfterOxygen(reason: "SpO₂ encerrado pelo relógio (\(state.rawValue))")
+                    }
                 }
             }
         }
@@ -1493,41 +1537,51 @@ final class VeepooSession: NSObject, ObservableObject {
         lastSampleAt = Date()
         sessionMessage = "Medindo a pressão…"
         note("Ciclo: medição de pressão.")
-        manager.peripheralManage.veepooSDKTestBloodStart(true, testMode: 0) { [weak self] state, _, high, low in
+        // 0 = modelo geral, 1 = modo privado (só depois da confirmação do relógio).
+        bloodTestModeInFlight = bpCalibrated ? 1 : 0
+        manager.peripheralManage.veepooSDKTestBloodStart(true, testMode: bloodTestModeInFlight) { [weak self] state, progress, high, low in
             BleMain.run {
                 guard let self else { return }
                 guard self.bloodRunning else { return }
-                // 0 = em curso; 1 ocupado; 2 falha; 3 interrompido; 4 completo; 5 sem função.
-                if state.rawValue == 0 {
+                let verdict = WatchReadingFilter.bloodPressure(
+                    rawState: Int(state.rawValue),
+                    progress: Int(progress),
+                    systolic: Int(high),
+                    diastolic: Int(low)
+                )
+                switch verdict {
+                case .notFinal:
                     self.lastSampleAt = Date()
                     return
-                }
-                if state.rawValue == 4 {
+                case .accept:
                     let sys = Int(high)
                     let dia = Int(low)
-                    if (60...240).contains(sys), (30...160).contains(dia) {
-                        self.systolic = sys
-                        self.diastolic = dia
-                        self.bloodUpdatedAt = Date()
-                        self.lastSampleAt = Date()
-                        self.cycleGotReading = true
-                        self.sessionMessage = "Pressão: \(sys)/\(dia) mmHg (leitura do relógio)."
-                        self.note("Pressão: \(sys)/\(dia) mmHg.")
-                        self.recordAndFlush()
+                    let now = Date()
+                    self.markWorn()
+                    self.systolic = sys
+                    self.diastolic = dia
+                    self.bloodUpdatedAt = now
+                    self.bpObservedAtMs = self.epochMs(now)
+                    self.noteMeasurement(at: now)
+                    self.lastSampleAt = now
+                    self.cycleGotReading = true
+                    self.sessionMessage = "Pressão: \(sys)/\(dia) mmHg (leitura do relógio)."
+                    self.note("Pressão: \(sys)/\(dia) mmHg.")
+                    self.recordAndFlush()
+                    self.endBlood(reason: "pressão encerrada (\(state.rawValue))", failed: false)
+                case .busy:
+                    self.note("Pressão: relógio ocupado.")
+                    self.endBlood(reason: "pressão ocupada", failed: true)
+                case .wearOff, .outOfRange:
+                    if state.rawValue == 5 {
+                        self.bloodUnsupported = true
+                        self.note("Pressão: o relógio não tem esta medição.")
+                        self.endBlood(reason: "pressão encerrada (\(state.rawValue))", failed: false)
                     } else {
-                        self.note("Pressão: valores fora da faixa (\(sys)/\(dia)).")
+                        self.note("Pressão: teste encerrado sem resultado (\(state.rawValue), \(high)/\(low)).")
+                        self.endBlood(reason: "pressão encerrada (\(state.rawValue))", failed: true)
                     }
-                } else if state.rawValue == 5 {
-                    self.bloodUnsupported = true
-                    self.note("Pressão: o relógio não tem esta medição.")
-                } else {
-                    self.note("Pressão: teste encerrado (\(state.rawValue)).")
                 }
-                let bpOk = state.rawValue == 4
-                    && (60...240).contains(Int(high))
-                    && (30...160).contains(Int(low))
-                // Estado 5 (sem função) não entra em backoff: bloodUnsupported já impede nova PA.
-                self.endBlood(reason: "pressão encerrada (\(state.rawValue))", failed: !bpOk && state.rawValue != 5)
             }
         }
     }
@@ -1579,7 +1633,7 @@ final class VeepooSession: NSObject, ObservableObject {
 
     private func stopBlood(force: Bool = false) {
         if WatchBatteryPolicy.shouldSendStop(force: force, locallyRunning: bloodRunning) {
-            manager.peripheralManage.veepooSDKTestBloodStart(false, testMode: 0, testResult: nil)
+            manager.peripheralManage.veepooSDKTestBloodStart(false, testMode: bloodTestModeInFlight, testResult: nil)
         }
         bloodRunning = false
     }
@@ -1701,8 +1755,194 @@ final class VeepooSession: NSObject, ObservableObject {
         return nil
     }
 
+    private func epochMs(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private func noteMeasurement(at date: Date = Date()) {
+        lastMeasurementAtMs = epochMs(date)
+    }
+
+    private func markWorn() {
+        liveWearKnown = true
+        liveWearOn = true
+        offWrist = false
+    }
+
+    private func markOffWrist() {
+        liveWearKnown = true
+        liveWearOn = false
+        offWrist = true
+        sessionMessage = "O relógio não está no pulso."
+        note("Relógio fora do pulso.")
+    }
+
+    private func currentWearDetectActive() -> Bool {
+        let model = Int(manager.peripheralModel?.wearMonitoringState ?? 0)
+        return WatchReadingFilter.wearDetectActive(modelState: model, readState: wearDetectRead)
+    }
+
+    /// `VPSettingWearDetection` (raw 2). 1 = ligada, 2 = desligada.
+    private func refreshWearDetection() {
+        guard hardwareReady, let pm = manager.peripheralManage else { return }
+        guard let kind = VPSettingBaseFunctionSwitchType(rawValue: 2),
+              let read = VPSettingFunctionState(rawValue: 0) else { return }
+        pm.veepooSDKSettingBaseFunctionType(kind, settingState: read) { [weak self] state in
+            BleMain.run {
+                let raw = Int(state.rawValue)
+                if raw == 1 || raw == 2 { self?.wearDetectRead = raw }
+            }
+        }
+    }
+
+    /// Lê o modo privado já gravado no relógio. Uma falha não apaga a calibração local.
+    private func refreshBloodPressureMode() {
+        guard hardwareReady, let pm = manager.peripheralManage, !bpCalibrationPending else { return }
+        let model = VPDevicePrivateBloodModel()
+        model.systolicPressure = 0
+        model.diastolicPressure = 0
+        guard let read = VPSettingFunctionState(rawValue: 0) else { return }
+        pm.veepooSDKSettingPersonalBlood(with: model, settingMode: read, successResult: { [weak self] result in
+            BleMain.run {
+                guard let self, !self.bpCalibrationPending else { return }
+                self.applyBloodPressureResult(result, requestedOpen: false, systolic: 0, diastolic: 0, isRead: true, attempt: nil)
+            }
+        }, failureResult: { })
+    }
+
+    /// Calibra a PA com uma medição de aparelho de braço. `nil` não é usado aqui.
+    func calibrateBloodPressure(systolic: Int, diastolic: Int) {
+        guard !bpCalibrationPending else { return }
+        guard WatchReadingFilter.isValidBpReference(systolic: systolic, diastolic: diastolic) else {
+            bpCalibrationMessage = "Valores de referência fora da faixa (sistólica 80–200, diastólica 50–120, sistólica maior)."
+            return
+        }
+        guard hardwareReady, let pm = manager.peripheralManage else {
+            bpCalibrationMessage = "Conecte o relógio para calibrar a pressão."
+            return
+        }
+        sendBloodPressureMode(open: true, systolic: systolic, diastolic: diastolic, manage: pm)
+    }
+
+    func clearBloodPressureCalibration() {
+        guard !bpCalibrationPending else { return }
+        guard hardwareReady, let pm = manager.peripheralManage else {
+            bpCalibrationMessage = "Conecte o relógio para calibrar a pressão."
+            return
+        }
+        sendBloodPressureMode(
+            open: false,
+            systolic: max(bpReferenceSystolic, 1),
+            diastolic: max(bpReferenceDiastolic, 1),
+            manage: pm
+        )
+    }
+
+    private func sendBloodPressureMode(open: Bool, systolic: Int, diastolic: Int, manage: VPPeripheralBaseManage) {
+        let attempt = UUID()
+        bpCalibrationAttempt = attempt
+        bpCalibrationPending = true
+        bpCalibrationMessage = ""
+        let model = VPDevicePrivateBloodModel()
+        model.systolicPressure = UInt(max(systolic, 0))
+        model.diastolicPressure = UInt(max(diastolic, 0))
+        model.privateMode = open ? 1 : 0
+        let rawMode: Int = open ? 1 : 2
+        guard let mode = VPSettingFunctionState(rawValue: rawMode) else {
+            failBloodPressureCalibration(attempt: attempt)
+            return
+        }
+        manage.veepooSDKSettingPersonalBlood(with: model, settingMode: mode, successResult: { [weak self] result in
+            BleMain.run {
+                guard let self, self.bpCalibrationAttempt == attempt else { return }
+                self.applyBloodPressureResult(
+                    result, requestedOpen: open, systolic: systolic, diastolic: diastolic, isRead: false, attempt: attempt
+                )
+            }
+        }, failureResult: { [weak self] in
+            BleMain.run {
+                guard let self, self.bpCalibrationAttempt == attempt else { return }
+                self.failBloodPressureCalibration(attempt: attempt)
+            }
+        })
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, self.bpCalibrationAttempt == attempt, self.bpCalibrationPending else { return }
+            self.failBloodPressureCalibration(attempt: attempt)
+        }
+    }
+
+    private func applyBloodPressureResult(
+        _ model: VPDevicePrivateBloodModel,
+        requestedOpen: Bool,
+        systolic: Int,
+        diastolic: Int,
+        isRead: Bool,
+        attempt: UUID?
+    ) {
+        if isRead && bpCalibrationPending { return }
+        if let attempt, bpCalibrationAttempt != attempt { return }
+        let decision = WatchReadingFilter.bpPrivateConfirmation(
+            settingState: Int(model.settingState),
+            privateMode: Int(model.privateMode)
+        )
+        switch decision {
+        case .pending:
+            return
+        case .privateOn:
+            let reportedSys = Int(model.systolicPressure)
+            let reportedDia = Int(model.diastolicPressure)
+            let sys = WatchReadingFilter.isValidBpReference(systolic: reportedSys, diastolic: reportedDia) ? reportedSys : systolic
+            let dia = WatchReadingFilter.isValidBpReference(systolic: reportedSys, diastolic: reportedDia) ? reportedDia : diastolic
+            if WatchReadingFilter.isValidBpReference(systolic: sys, diastolic: dia) {
+                storeBloodPressureCalibration(calibrated: true, systolic: sys, diastolic: dia)
+            } else if bpCalibrated || !isRead {
+                bpCalibrated = true
+                UserDefaults.standard.set(true, forKey: Self.bpPrivateKey)
+            }
+            bpCalibrationPending = false
+            bpCalibrationAttempt = nil
+            if !isRead {
+                bpCalibrationMessage = "Pressão calibrada no relógio com \(bpReferenceSystolic)/\(bpReferenceDiastolic) mmHg."
+            }
+        case .publicMode:
+            if isRead || !requestedOpen {
+                storeBloodPressureCalibration(calibrated: false, systolic: 0, diastolic: 0)
+                bpCalibrationPending = false
+                bpCalibrationAttempt = nil
+                if !isRead {
+                    bpCalibrationMessage = "Calibração removida. O relógio voltou ao modelo geral."
+                }
+            } else {
+                failBloodPressureCalibration(attempt: attempt)
+            }
+        case .failed:
+            if isRead { return }
+            failBloodPressureCalibration(attempt: attempt)
+        }
+    }
+
+    private func storeBloodPressureCalibration(calibrated: Bool, systolic: Int, diastolic: Int) {
+        bpCalibrated = calibrated
+        bpReferenceSystolic = calibrated ? systolic : 0
+        bpReferenceDiastolic = calibrated ? diastolic : 0
+        let defaults = UserDefaults.standard
+        defaults.set(calibrated, forKey: Self.bpPrivateKey)
+        defaults.set(bpReferenceSystolic, forKey: Self.bpRefSysKey)
+        defaults.set(bpReferenceDiastolic, forKey: Self.bpRefDiaKey)
+    }
+
+    private func failBloodPressureCalibration(attempt: UUID?) {
+        if let attempt, bpCalibrationAttempt != attempt { return }
+        bpCalibrationPending = false
+        bpCalibrationAttempt = nil
+        bpCalibrationMessage = "O relógio não confirmou a calibração. Tente de novo com ele perto do celular."
+    }
+
     func flushNow() {
-        if heartRate > 0 || spo2 > 0 {
+        // Fora do pulso a FC/SpO2 da tela é a última leitura válida: não vira amostra nova.
+        let offWristNow = liveWearKnown && !liveWearOn
+        if (heartRate > 0 || spo2 > 0) && !offWristNow {
             recordAndFlush()
             return
         }
@@ -1741,9 +1981,15 @@ final class VeepooSession: NSObject, ObservableObject {
         let deviceId = ingestDeviceId()
         let deviceModel = watch?.name ?? lastName ?? "VE30"
         let days = Int(manager.peripheralModel?.saveDays ?? 3)
-        var samples = VeepooHistoryIngest.samples(deviceId: deviceId, days: days)
+        let wearActive = currentWearDetectActive()
+        let method = WatchReadingFilter.bpMethod(calibrated: bpCalibrated)
+        var samples = VeepooHistoryIngest.samples(
+            deviceId: deviceId, days: days, wearDetectActive: wearActive, bpMethod: method
+        )
         if samples.isEmpty, let uuid = lastPeripheralUUID, uuid != deviceId {
-            samples = VeepooHistoryIngest.samples(deviceId: uuid, days: days)
+            samples = VeepooHistoryIngest.samples(
+                deviceId: uuid, days: days, wearDetectActive: wearActive, bpMethod: method
+            )
         }
         adoptLatestBlood(from: samples)
         refreshDailyStepsFromDatabase()
@@ -1926,25 +2172,43 @@ final class VeepooSession: NSObject, ObservableObject {
         configureIngest()
         let watch = connected
         let task = beginIngestTask()
+        let liveSys = systolic
+        let liveDia = diastolic
+        let hasBlood = liveSys >= 60 && liveSys <= 240 && liveDia >= 30 && liveDia <= 160 && liveSys > liveDia
+        let hasSteps = stepsUpdatedAt != nil && steps > 0
+        let measuredAt = lastMeasurementAtMs
+        let bpAt = bpObservedAtMs
+        let wearKnown = liveWearKnown
+        let wearOn = liveWearOn
+        let method = hasBlood ? WatchReadingFilter.bpMethod(calibrated: bpCalibrated) : nil
+        let hr = heartRate
+        let oxygen = spo2
+        let stepCount = steps
+        let calories = lastStepsCalories
+        let distance = lastStepsDistanceMeters
+        let deviceId = ingestDeviceId()
+        let deviceModel = watch?.name ?? "VE30"
+        let patientId = PatientStore.shared.profile().patientId
         Task {
             defer { self.endIngestTask(task) }
-            let liveSys = self.systolic
-            let liveDia = self.diastolic
-            let hasBlood = liveSys >= 60 && liveSys <= 240 && liveDia >= 30 && liveDia <= 160
-            let hasSteps = self.stepsUpdatedAt != nil && self.steps > 0
             guard let recorded = try? await IngestRuntime.shared.recordLive(
-                deviceId: ingestDeviceId(),
-                deviceModel: watch?.name ?? "VE30",
-                heartRate: Int32(heartRate),
-                spo2: Int32(spo2),
+                deviceId: deviceId,
+                deviceModel: deviceModel,
+                heartRate: Int32(hr),
+                spo2: Int32(oxygen),
                 systolic: hasBlood ? Int32(liveSys) : 0,
                 diastolic: hasBlood ? Int32(liveDia) : 0,
                 temperatureCelsius: 0,
-                steps: hasSteps ? Int32(self.steps) : 0,
-                calories: hasSteps ? self.lastStepsCalories : 0,
-                distanceMeters: hasSteps ? self.lastStepsDistanceMeters : 0,
+                steps: hasSteps ? Int32(stepCount) : 0,
+                calories: hasSteps ? calories : 0,
+                distanceMeters: hasSteps ? distance : 0,
                 hrvScore: 0,
-                patientId: PatientStore.shared.profile().patientId
+                patientId: patientId,
+                wearKnown: wearKnown,
+                wearOn: wearOn,
+                measurementObservedAtMs: measuredAt,
+                bpObservedAtMs: hasBlood ? bpAt : 0,
+                bpMethod: method
             ) else {
                 NSLog("[Next2U] Leitura: recordLive lançou erro")
                 return

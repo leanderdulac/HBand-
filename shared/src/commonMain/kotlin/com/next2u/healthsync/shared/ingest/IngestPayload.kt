@@ -46,6 +46,13 @@ object IngestPayload {
 
     private val ingestSources = setOf("companion_manual", "ble_sim", "ble_hband", "http")
     private val filterTypes = setOf("BMO", "Wavelet", "Butterworth", "Raw", "Adaptive")
+    private val bpMethods = setOf(BP_METHOD_PUBLIC, BP_METHOD_PRIVATE)
+    const val WATCH_INGEST_SOURCE = "ble_hband"
+    const val WATCH_FILTER_TYPE = "Raw"
+    const val BP_METHOD_PUBLIC = "ppg_public"
+    const val BP_METHOD_PRIVATE = "ppg_private"
+    /** PA de mesmo ciclo de medição (FC → SpO2 → PA → VFC leva ~2,5 min). */
+    const val BP_SAME_CYCLE_MS = 3 * 60 * 1000L
     private val coreFloatDecimal = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
     @OptIn(ExperimentalSerializationApi::class)
     private val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
@@ -163,6 +170,46 @@ object IngestPayload {
         )
     }
 
+    /**
+     * PA só vai ao Core quando foi medida no mesmo ciclo do quadro enviado. A PA
+     * guardada para a tela não volta ao servidor como medição nova.
+     * `bpObservedAtMs <= 0` = a PA é do próprio pacote (histórico).
+     */
+    fun bpBelongsToSnapshot(snapshotMs: Long, bpObservedAtMs: Long): Boolean {
+        if (bpObservedAtMs <= 0L) return true
+        if (snapshotMs <= 0L) return false
+        val age = snapshotMs - bpObservedAtMs
+        return age in -5_000L..BP_SAME_CYCLE_MS
+    }
+
+    /** `yyyy-MM-dd'T'HH:mm:ss'Z'` (o formato de [isoUtcNow] e do histórico iOS). 0 se inválido. */
+    fun parseIsoUtcMillis(iso: String): Long {
+        if (iso.length < 20) return 0L
+        if (iso[4] != '-' || iso[7] != '-' || iso[10] != 'T' || iso[13] != ':' || iso[16] != ':') return 0L
+        if (iso[19] != 'Z') return 0L
+        val year = iso.substring(0, 4).toIntOrNull() ?: return 0L
+        val month = iso.substring(5, 7).toIntOrNull() ?: return 0L
+        val day = iso.substring(8, 10).toIntOrNull() ?: return 0L
+        val hour = iso.substring(11, 13).toIntOrNull() ?: return 0L
+        val minute = iso.substring(14, 16).toIntOrNull() ?: return 0L
+        val second = iso.substring(17, 19).toIntOrNull() ?: return 0L
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return 0L
+        val days = daysFromCivil(year, month, day)
+        return (days * 86_400L + hour * 3_600L + minute * 60L + second) * 1_000L
+    }
+
+    /** Howard Hinnant: dias civis desde 1970-01-01 (UTC). */
+    private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+        var y = year.toLong()
+        val m = month.toLong()
+        y -= if (m <= 2) 1 else 0
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (m + (if (m > 2) -3 else 9)) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
     fun telemetryToJson(telemetry: HBandTelemetry, patientId: String): String {
         val obj = buildJsonObject {
             put("patient_id", resolvePatientId(patientId))
@@ -172,7 +219,8 @@ object IngestPayload {
             put("heart_rate", telemetry.heartRate)
             val sys = telemetry.bloodPressure.systolic
             val dia = telemetry.bloodPressure.diastolic
-            if (sys > 0 && dia > 0) {
+            val snapshotMs = parseIsoUtcMillis(telemetry.timestamp)
+            if (sys > 0 && dia > 0 && bpBelongsToSnapshot(snapshotMs, telemetry.bpObservedAtMs)) {
                 put(
                     "blood_pressure",
                     buildJsonObject {
@@ -180,6 +228,7 @@ object IngestPayload {
                         put("diastolic", dia)
                     },
                 )
+                telemetry.bpMethod?.takeIf { it in bpMethods }?.let { put("bp_method", it) }
             }
             if (telemetry.spO2 > 0) put("spo2", telemetry.spO2)
             if (telemetry.temperatureCelsius > 0f) put("temperature", telemetry.temperatureCelsius.toDouble())
@@ -188,6 +237,12 @@ object IngestPayload {
             if (telemetry.distanceMeters > 0f) put("distance", telemetry.distanceMeters.toDouble())
             if (telemetry.hrvScore > 0) put("hrv_score", telemetry.hrvScore)
             put("is_real_sensor_data", telemetry.isRealSensorData)
+            telemetry.wearStatus?.let { put("wear_status", it) }
+            if (telemetry.isRealSensorData) {
+                // Pacote do SDK do relógio. O app não filtra a onda: o valor já vem do firmware.
+                put("ingest_source", WATCH_INGEST_SOURCE)
+                put("filter_type", WATCH_FILTER_TYPE)
+            }
             put("service", SERVICE_NAME)
         }
         return pretty.encodeToString(JsonObject.serializer(), obj)
@@ -251,6 +306,11 @@ object IngestPayload {
             if (calories != null) put("calories", calories)
             if (hrv != null && hrv > 0) put("hrv_score", hrv)
             if (isReal != null) put("is_real_sensor_data", isReal)
+            val wear = jsonObj["wear_status"]
+            if (jsonObj.containsKey("wear_status") && wear !is JsonNull) put("wear_status", jsonObj.getValue("wear_status"))
+            if (sys != null && dia != null && sys > 0 && dia > 0 && jsonObj.containsKey("bp_method")) {
+                put("bp_method", jsonObj.getValue("bp_method"))
+            }
             if (jsonObj.containsKey("ingest_source")) put("ingest_source", jsonObj.getValue("ingest_source"))
             if (jsonObj.containsKey("filter_type")) put("filter_type", jsonObj.getValue("filter_type"))
             if (jsonObj.containsKey("device_label")) put("device_label", jsonObj.getValue("device_label"))
@@ -300,16 +360,19 @@ class IngestDeduper(
 ) {
     private var lastSignature: String? = null
     private var lastAt: Long = 0L
+    private var lastMeasurementAt: Long = 0L
 
     suspend fun saveIfNeeded(telemetry: HBandTelemetry, save: suspend (HBandTelemetry) -> Unit) {
         val previousSignature = lastSignature
         val previousAt = lastAt
+        val previousMeasurementAt = lastMeasurementAt
         if (!shouldEnqueue(telemetry)) return
         try {
             save(telemetry)
         } catch (error: Throwable) {
             lastSignature = previousSignature
             lastAt = previousAt
+            lastMeasurementAt = previousMeasurementAt
             throw error
         }
     }
@@ -317,6 +380,17 @@ class IngestDeduper(
     fun shouldEnqueue(telemetry: HBandTelemetry, nowMs: Long = elapsedMs()): Boolean {
         if (!telemetry.isRealSensorData) return false
         if (!IngestPayload.isIngestible(telemetry)) return false
+        // O relógio disse que está fora do pulso: nada de FC/SpO2/PA vai ao Core.
+        if (telemetry.wearStatus == false) return false
+        // Quadro ao vivo com marca de medição: só sai quando há medição nova.
+        // Passos ou temperatura atualizados não reenviam a FC/SpO2 antiga com hora nova.
+        if (telemetry.measurementObservedAtMs > 0L) {
+            if (telemetry.measurementObservedAtMs <= lastMeasurementAt) return false
+            lastMeasurementAt = telemetry.measurementObservedAtMs
+            lastSignature = null
+            lastAt = nowMs
+            return true
+        }
         val signature = listOf(
             telemetry.deviceId,
             telemetry.heartRate,

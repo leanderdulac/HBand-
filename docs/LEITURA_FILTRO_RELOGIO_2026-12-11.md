@@ -1,6 +1,6 @@
 # Leitura e filtro do relógio (VE30) → App Paciente → Core — 11/12/2026
 
-Android 1.8.8 (30). iOS não mudou neste PR.
+Android 1.8.8 (30) na data deste diagnóstico. O porte iOS 0.1.3 (28) está na seção final.
 
 ## Diagnóstico (código real)
 
@@ -24,3 +24,17 @@ Android 1.8.8 (30). iOS não mudou neste PR.
 - **Glicose do relógio não é glicemia.** É estimativa óptica, só em modelos com a função, e exige calibração com glicosímetro. Continua fora dos alertas.
 - `wear` do histórico só vale com a detecção de uso ligada no relógio.
 - A calibração de PA no VE30 real ainda não foi testada (o box não tem relógio). Validar no aparelho antes de publicar.
+
+## iOS 0.1.3 (28)
+
+Mesmos critérios clínicos e o mesmo payload (`wear_status`, `bp_method` `ppg_public`/`ppg_private`, `ingest_source=ble_hband`, `filter_type=Raw`, deduplicação por medição nova, PA da tela fora do ciclo de 3 min). A bateria visível (0.1.2) e a telemetria em segundo plano (0.1.1) ficam.
+
+Diferenças do VeepooBleSDK iOS 2.2.110.15 em relação ao Android (`vpprotocol` 2.3.x):
+
+- FC: `VPTestHeartStateNotWear = 2` (não `STATE_HEART_WEAR_ERROR`). O valor só é aceito em `Testing = 1`.
+- SpO2: `VPTestOxygenStateNotWear = 2` (não `UNPASS_WEAR`). O valor só é aceito em `Testing = 1`.
+- PA: não existe `STATE_BP_WEAR_OFF`. `Testing = 0` é progresso (não envia). Só entra com `Complete = 4`, progresso 100 ou ausente, e sistólica > diastólica. `TestFail = 2` descarta a leitura sem afirmar fora do pulso.
+- Calibração: `veepooSDKSettingPersonalBloodWithModel` (não `settingDetectBP`). Confirmada com `settingState` 1 ou 8 e `privateMode` 1. A medição ao vivo usa `testMode` 1 só depois disso.
+- Histórico: a chave do dicionário original é `wear`. A detecção ligada é `wearMonitoringState == 1` (0 sem função, 2 desligada) ou a leitura de `VPSettingWearDetection`. Sem a detecção ligada, `wear = 0` não zera o pacote.
+- O iOS envia cada amostra do histórico, não o vencedor horário do Android. O pacote fora do pulso não entra na fila; os passos ficam no registro local.
+- `recordLive` / `recordHistorySample` em `shared/` mudaram. Antes do archive: `./iosApp/Scripts/embed-shared.sh` no Mac.

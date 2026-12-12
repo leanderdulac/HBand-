@@ -17,6 +17,9 @@ struct SettingsScreen: View {
     @State private var showContinuityHelp = false
     @State private var notifyOpenFailed = false
     @State private var showAiConsent = false
+    @State private var bpEditing = false
+    @State private var bpSys = ""
+    @State private var bpDia = ""
     @ObservedObject private var aiConsent = AiInsightConsentModel.shared
     #if DEBUG
     @State private var versionTaps = 0
@@ -121,12 +124,78 @@ struct SettingsScreen: View {
                     .font(.system(size: 17))
                     .accessibilityIdentifier("watch_auto_measure_label")
             }
+            bpCalibrationSection
         }
         .foregroundStyle(palette.onSurface)
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// Mesmo texto da seção "Pressão do relógio" do Android (opções do relógio).
+    private var bpCalibrationSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pressão do relógio")
+                .font(.system(size: 17, weight: .bold))
+                .accessibilityIdentifier("bp_calibration_section")
+            Text(session.bpCalibrated
+                 ? "Calibrada com aparelho de braço (\(session.bpReferenceSystolic)/\(session.bpReferenceDiastolic) mmHg)."
+                 : "Sem calibração: o relógio estima a pressão pelo modelo geral. Para valores mais próximos do real, meça com um aparelho de braço e informe aqui.")
+                .font(.system(size: 17))
+                .foregroundStyle(palette.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("bp_calibration_status")
+            if !session.bpCalibrationMessage.isEmpty {
+                Text(session.bpCalibrationMessage)
+                    .font(.system(size: 17))
+                    .foregroundStyle(palette.onSurface)
+                    .accessibilityIdentifier("bp_calibration_message")
+            }
+            if bpEditing {
+                HStack(spacing: 8) {
+                    TextField("Sistólica", text: $bpSys)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("bp_calibration_sys")
+                    TextField("Diastólica", text: $bpDia)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("bp_calibration_dia")
+                }
+                let sys = Int(bpSys.filter(\.isNumber).prefix(3)) ?? 0
+                let dia = Int(bpDia.filter(\.isNumber).prefix(3)) ?? 0
+                HStack(spacing: 8) {
+                    Button("Enviar ao relógio") {
+                        session.calibrateBloodPressure(systolic: sys, diastolic: dia)
+                        bpEditing = false
+                    }
+                    .buttonStyle(PatientPrimaryButton())
+                    .disabled(!session.hardwareReady || session.bpCalibrationPending || !WatchReadingFilter.isValidBpReference(systolic: sys, diastolic: dia))
+                    .accessibilityIdentifier("bp_calibration_save")
+                    Button("Cancelar") { bpEditing = false }
+                        .font(.system(size: 17, weight: .semibold))
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button(session.bpCalibrationPending ? "Enviando…" : (session.bpCalibrated ? "Recalibrar" : "Calibrar pressão")) {
+                        bpEditing = true
+                    }
+                    .buttonStyle(PatientPrimaryButton())
+                    .disabled(!session.hardwareReady || session.bpCalibrationPending)
+                    .accessibilityIdentifier("bp_calibration_start")
+                    if session.bpCalibrated {
+                        Button("Remover calibração") {
+                            session.clearBloodPressureCalibration()
+                        }
+                        .font(.system(size: 17, weight: .semibold))
+                        .disabled(!session.hardwareReady || session.bpCalibrationPending)
+                        .accessibilityIdentifier("bp_calibration_clear")
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("bp_calibration_block")
     }
 
     private var profileCard: some View {

@@ -57,6 +57,12 @@ struct WatchScreen: View {
                 .accessibilityLabel("Batimentos \(session.heartRate > 0 ? "\(session.heartRate) por minuto" : "sem medição")")
             Text("Oxigênio: \(session.spo2 > 0 ? "\(session.spo2) %" : "—")")
                 .font(.system(size: 22, weight: .semibold))
+            if session.hardwareReady && session.offWrist {
+                Text("O relógio não está no pulso.")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .accessibilityIdentifier("watch_off_wrist")
+            }
             WatchBatteryRow(session: session)
             Text(session.hardwareReady
                  ? "Relógio conectado."

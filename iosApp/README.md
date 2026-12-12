@@ -21,6 +21,11 @@ O `VeepooBleSDK.framework` é **só iPhoneOS/arm64**. Use um iPhone físico.
    ./iosApp/Scripts/embed-shared.sh
    ```
 
+   A partir do iOS **0.1.3** (build 28) a API pública de `shared/` ganhou `wear_status`,
+   `bp_method`, `measurementObservedAtMs` e `bpObservedAtMs` em `recordLive` /
+   `recordHistorySample`. Rode o script de novo no Mac antes do archive; o
+   `shared.framework` antigo não tem esses parâmetros.
+
 2. Abrir `iosApp/Next2UPaciente.xcodeproj`.
 3. Signing & Capabilities → Team Next2U (`H87XXMXA5G` já está no xcconfig).
 4. Confirmar o bundle `br.com.next2u.saude.paciente`.
