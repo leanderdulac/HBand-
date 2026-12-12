@@ -26,16 +26,30 @@ enum VeepooHistoryIngest {
         let deepSleepMinutes: Int
         let lightSleepMinutes: Int
         let awakeMinutes: Int
+        /// Nil = o relógio não informou o uso. False = fora do pulso com a detecção ligada.
+        var wearStatus: Bool? = nil
+        /// `ppg_public` / `ppg_private` só no pacote de origem que traz PA.
+        var bpMethod: String? = nil
     }
 
-    static func samples(deviceId: String, days: Int) -> [Sample] {
+    static func samples(
+        deviceId: String,
+        days: Int,
+        wearDetectActive: Bool = false,
+        bpMethod: String? = nil
+    ) -> [Sample] {
         // VPDataBaseOperation: table ID is the watch MAC (`andTableID`).
         let tableId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tableId.isEmpty else { return [] }
         let dayCount = min(max(days, 1), maxDays)
         var collected: [Sample] = []
         for day in dayStrings(count: dayCount) {
-            collected += originSamples(day: day, tableId: tableId)
+            collected += originSamples(
+                day: day,
+                tableId: tableId,
+                wearDetectActive: wearDetectActive,
+                bpMethod: bpMethod
+            )
             collected += oxygenSamples(day: day, tableId: tableId)
             collected += hrvSamples(day: day, tableId: tableId)
             collected += sleepSamples(day: day, tableId: tableId)
@@ -71,14 +85,22 @@ enum VeepooHistoryIngest {
                 deepSleepMinutes: Int32(sample.deepSleepMinutes),
                 lightSleepMinutes: Int32(sample.lightSleepMinutes),
                 awakeMinutes: Int32(sample.awakeMinutes),
-                patientId: patientId
+                patientId: patientId,
+                wearKnown: sample.wearStatus != nil,
+                wearOn: sample.wearStatus ?? true,
+                bpMethod: sample.bpMethod
             ) else { continue }
             if recorded.queued { queued += 1 }
         }
         return queued
     }
 
-    private static func originSamples(day: String, tableId: String) -> [Sample] {
+    private static func originSamples(
+        day: String,
+        tableId: String,
+        wearDetectActive: Bool,
+        bpMethod: String?
+    ) -> [Sample] {
         let raw = VPDataBaseOperation.veepooSDKGetOriginalData(withDate: day, andTableID: tableId)
         guard let dict = raw as? [String: Any] else { return [] }
         return dict.compactMap { timeKey, value in
@@ -91,22 +113,38 @@ enum VeepooHistoryIngest {
             let calories = float(row["calValue"])
             let distanceKm = float(row["disValue"])
             let temp = float(row["temperature"])
-            if heart == 0, sys == 0, dia == 0, steps == 0, temp < 30 { return nil }
+            let validSys = sys >= 60 && sys <= 240 ? sys : 0
+            let validDia = dia >= 30 && dia <= 160 ? dia : 0
+            let validTemp = temp >= 30 && temp <= 43 ? temp : 0
+            let decision = WatchReadingFilter.filterOrigin(
+                heartRate: heart,
+                spo2: 0,
+                systolic: validSys,
+                diastolic: validDia,
+                temperatureCelsius: validTemp,
+                steps: steps,
+                wear: wearCode(row["wear"]),
+                wearDetectActive: wearDetectActive
+            )
+            if !decision.keep { return nil }
+            let hasBlood = decision.systolic > 0 && decision.diastolic > 0
             return Sample(
                 metricType: "origin",
                 timestamp: date,
-                heartRate: heart,
-                spo2: 0,
-                systolic: sys >= 60 && sys <= 240 ? sys : 0,
-                diastolic: dia >= 30 && dia <= 160 ? dia : 0,
-                temperatureCelsius: temp >= 30 && temp <= 43 ? temp : 0,
-                steps: steps,
+                heartRate: decision.heartRate,
+                spo2: decision.spo2,
+                systolic: decision.systolic,
+                diastolic: decision.diastolic,
+                temperatureCelsius: decision.temperatureCelsius,
+                steps: decision.steps,
                 calories: max(0, calories),
                 distanceMeters: max(0, distanceKm) * 1000,
                 hrvScore: 0,
                 deepSleepMinutes: 0,
                 lightSleepMinutes: 0,
-                awakeMinutes: 0
+                awakeMinutes: 0,
+                wearStatus: decision.wearStatus,
+                bpMethod: hasBlood ? bpMethod : nil
             )
         }
     }
@@ -204,6 +242,12 @@ enum VeepooHistoryIngest {
                 awakeMinutes: awake
             )
         }
+    }
+
+    /// Chave ausente não é `wear = 0`. Só um número do firmware conta.
+    private static func wearCode(_ value: Any?) -> Int? {
+        if value == nil || value is NSNull { return nil }
+        return int(value)
     }
 
     private static func heartValue(in row: [String: Any]) -> Int {

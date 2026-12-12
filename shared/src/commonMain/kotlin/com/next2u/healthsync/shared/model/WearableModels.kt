@@ -42,6 +42,17 @@ data class HBandTelemetry(
     val hrvScore: Int = 0,
     val sleepSummary: SleepSummary = SleepSummary(),
     val isRealSensorData: Boolean = false,
+    /** Uso no pulso informado pelo relógio. Null = o firmware não informou. */
+    val wearStatus: Boolean? = null,
+    /**
+     * Epoch ms da última medição nova de FC/SpO2/PA/VFC deste quadro ao vivo.
+     * 0 = quadro sem essa marca (histórico ou caminho antigo).
+     */
+    val measurementObservedAtMs: Long = 0L,
+    /** Epoch ms em que a PA deste quadro foi medida. 0 = a PA é do próprio pacote. */
+    val bpObservedAtMs: Long = 0L,
+    /** "ppg_public" (modelo geral) ou "ppg_private" (calibrado com manguito). */
+    val bpMethod: String? = null,
 )
 
 data class HealthCheckResponse(

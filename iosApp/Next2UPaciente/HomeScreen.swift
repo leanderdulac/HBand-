@@ -145,6 +145,7 @@ struct HomeScreen: View {
     }
 
     private var watchStatus: String {
+        if hardwareReady && session.offWrist { return "Fora do pulso" }
         if hardwareReady { return "Conectado" }
         if session.isScanning { return "Procurando" }
         if session.connected != nil { return "Conectando" }

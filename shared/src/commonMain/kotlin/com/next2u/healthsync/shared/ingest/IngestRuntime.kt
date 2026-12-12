@@ -232,6 +232,17 @@ object IngestRuntime {
         engineOverride = engine
     }
 
+    /**
+     * Quadro ao vivo do relógio.
+     *
+     * `wearKnown`/`wearOn` viram `wear_status` (null quando o firmware não informou).
+     * `measurementObservedAtMs` é o instante da medição nova: passos ou temperatura
+     * sem esse avanço não reenfileiram a FC antiga. `bpObservedAtMs` segura a PA da
+     * tela fora do ciclo de 3 min. `bpMethod` é `ppg_public` ou `ppg_private`.
+     *
+     * API pública do `shared`: depois desta mudança, o archive iOS precisa de
+     * `./iosApp/Scripts/embed-shared.sh` no Mac.
+     */
     suspend fun recordLive(
         deviceId: String,
         deviceModel: String,
@@ -245,6 +256,11 @@ object IngestRuntime {
         distanceMeters: Float,
         hrvScore: Int,
         patientId: String,
+        wearKnown: Boolean = false,
+        wearOn: Boolean = true,
+        measurementObservedAtMs: Long = 0L,
+        bpObservedAtMs: Long = 0L,
+        bpMethod: String? = null,
     ): RecordOutcome {
         val telemetry = HBandTelemetry(
             deviceId = deviceId,
@@ -260,6 +276,10 @@ object IngestRuntime {
             hrvScore = hrvScore,
             sleepSummary = SleepSummary(),
             isRealSensorData = true,
+            wearStatus = if (wearKnown) wearOn else null,
+            measurementObservedAtMs = measurementObservedAtMs,
+            bpObservedAtMs = bpObservedAtMs,
+            bpMethod = bpMethod,
         )
         return record(telemetry, patientId)
     }
@@ -287,6 +307,9 @@ object IngestRuntime {
         lightSleepMinutes: Int,
         awakeMinutes: Int,
         patientId: String,
+        wearKnown: Boolean = false,
+        wearOn: Boolean = true,
+        bpMethod: String? = null,
     ): RecordOutcome {
         val telemetry = HBandTelemetry(
             deviceId = deviceId,
@@ -302,6 +325,8 @@ object IngestRuntime {
             hrvScore = hrvScore,
             sleepSummary = SleepSummary(deepSleepMinutes, lightSleepMinutes, awakeMinutes),
             isRealSensorData = true,
+            wearStatus = if (wearKnown) wearOn else null,
+            bpMethod = bpMethod,
         )
         val id = IngestReadingIdentity.historyId(deviceId, metricType, timestampMillis)
         return record(
@@ -330,6 +355,11 @@ object IngestRuntime {
             PatientStore.tryAppendObservedMetric(telemetry, observedAtMillis)
         } else {
             PatientStore.tryAppendMetric(telemetry)
+        }
+        // Fora do pulso: FC/PA/SpO2/temperatura já vêm zerados pelo filtro. Passos
+        // ficam no registro local; o pacote não entra na fila do Core.
+        if (telemetry.wearStatus == false) {
+            return RecordOutcome(false, message = "Fora do pulso: a medição não entra na fila.")
         }
         if (!IngestPayload.isIngestible(telemetry)) {
             return RecordOutcome(false, message = IngestPayload.MISSING_HR_ERROR)
