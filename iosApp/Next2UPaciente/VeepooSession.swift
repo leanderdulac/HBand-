@@ -1804,7 +1804,9 @@ final class VeepooSession: NSObject, ObservableObject {
         guard let read = VPSettingFunctionState(rawValue: 0) else { return }
         pm.veepooSDKSettingPersonalBlood(with: model, settingMode: read, successResult: { [weak self] result in
             BleMain.run {
-                guard let self, !self.bpCalibrationPending else { return }
+                // O header Obj-C não marca o bloco como nonnull: result é opcional.
+                // Uma leitura vazia não apaga a calibração já gravada neste aparelho.
+                guard let self, let result, !self.bpCalibrationPending else { return }
                 self.applyBloodPressureResult(result, requestedOpen: false, systolic: 0, diastolic: 0, isRead: true, attempt: nil)
             }
         }, failureResult: { })
@@ -1855,6 +1857,10 @@ final class VeepooSession: NSObject, ObservableObject {
         manage.veepooSDKSettingPersonalBlood(with: model, settingMode: mode, successResult: { [weak self] result in
             BleMain.run {
                 guard let self, self.bpCalibrationAttempt == attempt else { return }
+                guard let result else {
+                    self.failBloodPressureCalibration(attempt: attempt)
+                    return
+                }
                 self.applyBloodPressureResult(
                     result, requestedOpen: open, systolic: systolic, diastolic: diastolic, isRead: false, attempt: attempt
                 )
