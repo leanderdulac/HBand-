@@ -41,6 +41,8 @@ class WearableBatchIngestTest {
             singles++
             error("Repository must use the correlated batch envelope even for one reading")
         }
+        override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest) =
+            throw AssertionError("No clinic link redeem expected")
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
             assertFalse(db.inTransaction())
             batchCalls++

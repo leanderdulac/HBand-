@@ -1,6 +1,8 @@
 package com.example.data.ingest
 
 import com.example.data.model.IngestResponse
+import com.example.data.model.RedeemLinkCodeRequest
+import com.example.data.model.RedeemLinkCodeResponse
 import com.example.data.remote.HealthTechApiService
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
@@ -13,6 +15,9 @@ import retrofit2.Response
 
 /** Adapts old per-item fixtures to the batch envelope; maxBatchItems=1 is explicit in those tests. */
 abstract class SingleOnlyTestApi : HealthTechApiService {
+    override suspend fun redeemLinkCode(body: RedeemLinkCodeRequest): Response<RedeemLinkCodeResponse> =
+        throw AssertionError("No clinic link redeem expected")
+
     override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
         val batch = JSONObject(Buffer().also { body.writeTo(it) }.readUtf8())
         val readings = batch.getJSONArray("readings")

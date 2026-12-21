@@ -18,6 +18,12 @@ import com.example.data.hband.LongSeatUiState
 import com.example.data.hband.NightTurnUiState
 import com.example.data.hband.WearDetectUiState
 import com.example.data.ingest.IngestPayloadMapper
+import com.example.data.link.ClinicLinkCodes
+import com.example.data.link.ClinicLinkCoordinator
+import com.example.data.link.ClinicLinkMessages
+import com.example.data.link.ClinicLinkRedeemClient
+import com.example.data.link.ClinicLinkSnapshot
+import com.example.data.link.PrefsClinicLinkStore
 import com.example.data.local.AppDatabase
 import com.example.data.local.localWriteTransaction
 import com.example.data.local.IngestQueueEntity
@@ -208,6 +214,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedQueueItemForPreview: StateFlow<IngestQueueEntity?> = _selectedQueueItemForPreview.asStateFlow()
 
     private val prefs: SharedPreferences = application.getSharedPreferences("hband_settings", Context.MODE_PRIVATE)
+    private val clinicLinkStore = PrefsClinicLinkStore(prefs)
+    private val clinicLinkCoordinator = ClinicLinkCoordinator(
+        store = clinicLinkStore,
+        client = ClinicLinkRedeemClient { body -> RetrofitClient.apiService.redeemLinkCode(body) },
+        deviceIdProvider = { currentClinicDeviceId() },
+    )
+    private val _clinicLink = MutableStateFlow(clinicLinkUiFrom(clinicLinkCoordinator.snapshot()))
+    val clinicLink: StateFlow<ClinicLinkUiState> = _clinicLink.asStateFlow()
+    private var clinicLinkHoldAuto = false
 
     private val _autoIngestLiveReadings = MutableStateFlow(prefs.getBoolean("auto_ingest_live", true))
     val autoIngestLiveReadings: StateFlow<Boolean> = _autoIngestLiveReadings.asStateFlow()
@@ -346,6 +361,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        viewModelScope.launch {
+            combine(bleManager.connectedDevice, bleManager.isHardwareConnected) { device, connected ->
+                device?.macAddress to connected
+            }.collect {
+                redeemPendingClinicLinkIfReady()
+            }
+        }
+        redeemPendingClinicLinkIfReady()
 
         viewModelScope.launch {
             latestTelemetry.collect { telemetry ->
@@ -701,4 +725,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun showNotification(msg: String, isError: Boolean = false) {
         notificationState.post(msg, isError)
     }
+
+    fun handleClinicLinkUri(raw: String?) {
+        val code = ClinicLinkCodes.parseDeepLink(raw) ?: return
+        _clinicLink.value = _clinicLink.value.copy(
+            dialogVisible = true,
+            codeInput = ClinicLinkCodes.display(code),
+            message = null,
+            isError = false,
+        )
+        if (ClinicLinkCodes.isComplete(code)) {
+            submitClinicLinkCode(code)
+        }
+    }
+
+    fun openClinicLinkDialog() {
+        val pending = clinicLinkStore.pendingCode()
+        _clinicLink.value = _clinicLink.value.copy(
+            dialogVisible = true,
+            codeInput = pending?.let(ClinicLinkCodes::display).orEmpty().ifBlank { _clinicLink.value.codeInput },
+            message = _clinicLink.value.message,
+        )
+        refreshClinicLinkStatus()
+    }
+
+    fun updateClinicLinkCode(raw: String) {
+        _clinicLink.value = _clinicLink.value.copy(codeInput = ClinicLinkCodes.display(raw), message = null, isError = false)
+    }
+
+    fun dismissClinicLinkDialog() {
+        _clinicLink.value = _clinicLink.value.copy(dialogVisible = false, inFlight = false)
+    }
+
+    fun submitClinicLinkCode(raw: String = _clinicLink.value.codeInput) {
+        clinicLinkHoldAuto = false
+        viewModelScope.launch {
+            _clinicLink.value = _clinicLink.value.copy(inFlight = true, dialogVisible = true, codeInput = ClinicLinkCodes.display(raw))
+            val result = clinicLinkCoordinator.submit(raw)
+            applyClinicLinkResult(result, notify = true)
+        }
+    }
+
+    private fun redeemPendingClinicLinkIfReady() {
+        if (clinicLinkHoldAuto) return
+        if (clinicLinkStore.pendingCode().isNullOrBlank()) {
+            refreshClinicLinkStatus()
+            return
+        }
+        if (currentClinicDeviceId() == null) {
+            refreshClinicLinkStatus()
+            return
+        }
+        if (_clinicLink.value.inFlight) return
+        viewModelScope.launch {
+            _clinicLink.value = _clinicLink.value.copy(inFlight = true)
+            val result = clinicLinkCoordinator.onPairedDeviceAvailable() ?: run {
+                _clinicLink.value = _clinicLink.value.copy(inFlight = false)
+                refreshClinicLinkStatus()
+                return@launch
+            }
+            applyClinicLinkResult(result, notify = true)
+        }
+    }
+
+    private fun applyClinicLinkResult(result: ClinicLinkSnapshot, notify: Boolean) {
+        if (result.message == ClinicLinkMessages.CONFLICT) clinicLinkHoldAuto = true
+        val ui = clinicLinkUiFrom(result).copy(
+            dialogVisible = _clinicLink.value.dialogVisible || result.isError || result.linkedNow || result.pendingCode != null,
+            codeInput = _clinicLink.value.codeInput.ifBlank { result.pendingCode?.let(ClinicLinkCodes::display).orEmpty() },
+            inFlight = false,
+        )
+        _clinicLink.value = ui
+        if (notify && !result.message.isNullOrBlank()) {
+            showNotification(result.message, isError = result.isError)
+        }
+    }
+
+    private fun refreshClinicLinkStatus() {
+        val snap = clinicLinkCoordinator.snapshot()
+        _clinicLink.value = _clinicLink.value.copy(
+            linked = clinicLinkCoordinator.isLinkedFor(currentClinicDeviceId()),
+            pending = !snap.pendingCode.isNullOrBlank(),
+        )
+    }
+
+    private fun clinicLinkUiFrom(result: ClinicLinkSnapshot) = ClinicLinkUiState(
+        dialogVisible = false,
+        codeInput = result.pendingCode?.let(ClinicLinkCodes::display).orEmpty(),
+        linked = clinicLinkCoordinator.isLinkedFor(currentClinicDeviceId()),
+        pending = !result.pendingCode.isNullOrBlank(),
+        inFlight = false,
+        message = result.message,
+        isError = result.isError,
+    )
+
+    private fun currentClinicDeviceId(): String? {
+        val connected = bleManager.connectedDevice.value
+        val persisted = bleManager.persistedPairedMac()
+        val resolved = IngestPayloadMapper.resolveDeviceId(
+            connected?.deviceId ?: persisted,
+            connected?.macAddress ?: persisted,
+        )
+        return ClinicLinkCoordinator.usableDeviceId(resolved)
+    }
 }
+
+data class ClinicLinkUiState(
+    val dialogVisible: Boolean = false,
+    val codeInput: String = "",
+    val linked: Boolean = false,
+    val pending: Boolean = false,
+    val inFlight: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false,
+)

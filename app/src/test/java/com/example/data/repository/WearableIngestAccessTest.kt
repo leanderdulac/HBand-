@@ -50,6 +50,8 @@ class WearableIngestAccessTest {
         }
         override suspend fun ingestWearableData(body: RequestBody, idempotencyKey: String?): Response<IngestResponse> =
             throw AssertionError("Single ingest must not be used")
+        override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest) =
+            throw AssertionError("No clinic link redeem expected")
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
             calls += name
             firstBatch.also { firstBatch = {} }.invoke()

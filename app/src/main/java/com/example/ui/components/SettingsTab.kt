@@ -118,6 +118,9 @@ fun SettingsTab(
     aiInsightFeatureEnabled: Boolean = BuildConfig.AI_INSIGHT_ENABLED,
     aiInsightConsented: Boolean = false,
     onAiInsightConsentChange: (Boolean) -> Unit = {},
+    clinicLinked: Boolean = false,
+    clinicPending: Boolean = false,
+    onClinicLinkClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -160,6 +163,7 @@ fun SettingsTab(
             )
         }
 
+        ClinicLinkCard(linked = clinicLinked, pending = clinicPending, onOpen = onClinicLinkClick)
         BatteryOptimizationSettingsCard()
         ExactAlarmSettingsCard()
 

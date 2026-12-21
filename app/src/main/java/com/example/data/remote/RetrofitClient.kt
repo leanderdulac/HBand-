@@ -2,6 +2,9 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.data.local.CredentialStore
+import com.example.data.model.RedeemLinkCodeRequest
+import com.example.data.model.RedeemLinkCodeResponse
+import retrofit2.Response
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import okhttp3.OkHttpClient
@@ -76,6 +79,8 @@ object RetrofitClient {
             requireIngestService().ingestWearableData(body, idempotencyKey)
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?) =
             requireIngestService().batchIngestWearableData(body, idempotencyKey)
+        override suspend fun redeemLinkCode(body: RedeemLinkCodeRequest): Response<RedeemLinkCodeResponse> =
+            requireIngestService().redeemLinkCode(body)
     }
 
     private fun requireIngestService(): HealthTechApiService {

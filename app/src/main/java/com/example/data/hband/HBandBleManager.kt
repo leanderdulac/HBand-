@@ -503,6 +503,14 @@ class HBandBleManager(
         return mac.isNotEmpty() && BluetoothAdapter.checkBluetoothAddress(mac)
     }
 
+    /** MAC do relógio já pareado, mesmo desconectado. Sem log deste identificador. */
+    fun persistedPairedMac(): String? {
+        val current = _connectedDevice.value?.macAddress?.trim().orEmpty()
+        if (current.isNotEmpty() && BluetoothAdapter.checkBluetoothAddress(current)) return current
+        val mac = prefs.getString(PREF_LAST_MAC, null)?.trim().orEmpty()
+        return mac.takeIf { it.isNotEmpty() && BluetoothAdapter.checkBluetoothAddress(it) }
+    }
+
     fun reconnectLastDevice() {
         if (!isAutoReconnectEnabled || userRequestedDisconnect || _isHardwareConnected.value) return
         val wait = VeepooReconnectPolicy.processStartDelayMs(

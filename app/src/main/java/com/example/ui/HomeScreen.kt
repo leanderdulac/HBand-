@@ -106,6 +106,7 @@ fun HomeScreen(
     val autoIngestLive by viewModel.autoIngestLiveReadings.collectAsStateWithLifecycle()
     val selectedModalItem by viewModel.selectedQueueItemForPreview.collectAsStateWithLifecycle()
     val notification by viewModel.notification.collectAsStateWithLifecycle()
+    val clinicLink by viewModel.clinicLink.collectAsStateWithLifecycle()
 
     val profileRead by viewModel.userProfile.collectAsStateWithLifecycle()
     val userProfile = profileRead.valueOrNull()
@@ -324,6 +325,9 @@ fun HomeScreen(
                         viewModel.forgetIncompatibleWatch()
                         selectedTab = 2
                     },
+                    clinicLinked = clinicLink.linked,
+                    clinicPending = clinicLink.pending,
+                    onClinicLinkClick = { viewModel.openClinicLinkDialog() },
                 )
 
                 3 -> QueueInspector(
@@ -403,9 +407,24 @@ fun HomeScreen(
                         if (enabled) viewModel.grantAiInsightConsent()
                         else viewModel.withdrawAiInsightConsent()
                     },
+                    clinicLinked = clinicLink.linked,
+                    clinicPending = clinicLink.pending,
+                    onClinicLinkClick = { viewModel.openClinicLinkDialog() },
                 )
             }
         }
+    }
+
+    if (clinicLink.dialogVisible) {
+        com.example.ui.components.ClinicLinkDialog(
+            code = clinicLink.codeInput,
+            inFlight = clinicLink.inFlight,
+            message = clinicLink.message,
+            isError = clinicLink.isError,
+            onCodeChange = viewModel::updateClinicLinkCode,
+            onSubmit = { viewModel.submitClinicLinkCode() },
+            onDismiss = viewModel::dismissClinicLinkDialog,
+        )
     }
 
     if (showProfileDialog) {

@@ -33,6 +33,7 @@ class IngestConfigurationTest {
         override suspend fun checkHealth(): retrofit2.Response<HealthCheckResponse> = throw AssertionError("No network")
         override suspend fun ingestWearableData(body: RequestBody, idempotencyKey: String?): retrofit2.Response<IngestResponse> = throw AssertionError("No network")
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): retrofit2.Response<ResponseBody> = throw AssertionError("No network")
+        override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest): retrofit2.Response<com.example.data.model.RedeemLinkCodeResponse> = throw AssertionError("No network")
     }
 
     @Test fun unusable_keys_never_construct_ingest_service() {
