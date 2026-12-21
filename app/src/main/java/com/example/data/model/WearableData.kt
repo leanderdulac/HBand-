@@ -82,6 +82,20 @@ data class HealthCheckResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class RedeemLinkCodeRequest(
+    val code: String,
+    val device_id: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class RedeemLinkCodeResponse(
+    val ok: Boolean = false,
+    val status: String = "",
+    val patient_id: String? = null,
+    val device_id: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class IngestResponse(
     val success: Boolean = true,
     val message: String? = "Wearable telemetry ingested successfully",

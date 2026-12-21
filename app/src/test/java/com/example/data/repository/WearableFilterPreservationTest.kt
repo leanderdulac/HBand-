@@ -49,6 +49,8 @@ class WearableFilterPreservationTest {
         override suspend fun checkHealth(): Response<HealthCheckResponse> = error("No health probe expected")
         override suspend fun ingestWearableData(body: RequestBody, idempotencyKey: String?): Response<IngestResponse> =
             error("No single-ingest fallback")
+        override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest) =
+            throw AssertionError("No clinic link redeem expected")
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
             calls++
             assertFalse(db.inTransaction())

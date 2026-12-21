@@ -2,6 +2,8 @@ package com.example.data.remote
 
 import com.example.data.model.HealthCheckResponse
 import com.example.data.model.IngestResponse
+import com.example.data.model.RedeemLinkCodeRequest
+import com.example.data.model.RedeemLinkCodeResponse
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -29,4 +31,8 @@ interface HealthTechApiService {
         @Body body: RequestBody,
         @Header("Idempotency-Key") idempotencyKey: String? = null,
     ): Response<ResponseBody>
+
+    @Headers("Content-Type: application/json")
+    @POST("api/v1/wearables/link-codes/redeem")
+    suspend fun redeemLinkCode(@Body body: RedeemLinkCodeRequest): Response<RedeemLinkCodeResponse>
 }

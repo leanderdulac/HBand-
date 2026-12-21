@@ -117,6 +117,8 @@ class UploadContextTest {
         val api = object : HealthTechApiService {
             override suspend fun checkHealth() = error("no health")
             override suspend fun ingestWearableData(body: RequestBody, idempotencyKey: String?) = error("batch only")
+            override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest) =
+                throw AssertionError("No clinic link redeem expected")
             override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
                 val text = Buffer().also { body.writeTo(it) }.readUtf8()
                 requests += text

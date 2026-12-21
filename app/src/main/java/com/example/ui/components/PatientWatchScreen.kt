@@ -48,6 +48,9 @@ fun PatientWatchScreen(
     onStopScan: (() -> Unit)? = null,
     incompatibleDevice: HBandDevice? = null,
     onForgetIncompatible: () -> Unit = {},
+    clinicLinked: Boolean = false,
+    clinicPending: Boolean = false,
+    onClinicLinkClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var permissionMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,6 +124,9 @@ fun PatientWatchScreen(
         onDisconnectDevice = { withPermissions(connectPermissions, onDisconnectDevice) },
         incompatibleDevice = incompatibleDevice,
         onForgetIncompatible = onForgetIncompatible,
+        clinicLinked = clinicLinked,
+        clinicPending = clinicPending,
+        onClinicLinkClick = onClinicLinkClick,
         onOpenPermissions = {
             try {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
@@ -146,6 +152,9 @@ internal fun PatientWatchContent(
     onStopScan: (() -> Unit)? = null,
     incompatibleDevice: HBandDevice? = null,
     onForgetIncompatible: () -> Unit = {},
+    clinicLinked: Boolean = false,
+    clinicPending: Boolean = false,
+    onClinicLinkClick: () -> Unit = {},
 ) {
     var showSupport by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
@@ -236,6 +245,7 @@ internal fun PatientWatchContent(
                 }
             }
         })
+        ClinicLinkCard(linked = clinicLinked, pending = clinicPending, onOpen = onClinicLinkClick)
         OutlinedButton(
             onClick = { showSupport = !showSupport },
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("watch_support_button"),

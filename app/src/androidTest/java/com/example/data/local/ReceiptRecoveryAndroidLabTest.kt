@@ -80,6 +80,8 @@ class ReceiptRecoveryAndroidLabTest {
         override suspend fun checkHealth(): Response<HealthCheckResponse> = error("No health/network request in lab")
         override suspend fun ingestWearableData(body: RequestBody, idempotencyKey: String?): Response<IngestResponse> =
             error("Only correlated batch fixture permitted")
+        override suspend fun redeemLinkCode(body: com.example.data.model.RedeemLinkCodeRequest) =
+            throw AssertionError("No clinic link redeem expected")
         override suspend fun batchIngestWearableData(body: RequestBody, idempotencyKey: String?): Response<ResponseBody> {
             assertFalse(db.inTransaction())
             val raw = Buffer().also { body.writeTo(it) }.readUtf8()
